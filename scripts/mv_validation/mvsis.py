@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Numerical engines for the coevolving SIS McKean--Vlasov validation suite."""
+"""Numerical engines and canonical system definitions for the coevolving SIS MV suite."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -31,7 +31,25 @@ class Parameters:
     p11: float = 0.5
 
 
+# Canonical systems matching Table tab:systems in the thesis:
+# - S1, S3: forward transcritical (beta_c = 2.00)
+# - S2: backward transition / bistable (beta_sn ~ 2.14, beta_c = 4.47)
+# - S4: Hopf oscillations (beta in [10.1, 24.7], beta_c = 4.47)
+SYSTEMS: dict[str, dict[str, float]] = {
+    "S1": {"rho": 1.0, "sc0": 0.95, "sc1": 0.05, "sd0": 0.05, "sd1": 0.95},
+    "S2": {"rho": 0.1, "sc0": 0.056, "sc1": 0.412, "sd0": 1.424, "sd1": 0.291},
+    "S3": {"rho": 1.0, "sc0": 1.0, "sc1": 0.0, "sd0": 0.0, "sd1": 1.0},
+    "S4": {"rho": 0.63, "sc0": 0.056, "sc1": 0.013, "sd0": 0.003, "sd1": 4.176},
+}
+
 OBSERVABLES = ("q", "p_d", "p_c0", "p_c1", "W0", "W1", "n_var_s", "n_cov_s")
+
+
+def make_params(system: str, **overrides: float) -> Parameters:
+    """Construct Parameters from a canonical system label (S1..S4) plus overrides."""
+    if system not in SYSTEMS:
+        raise KeyError(f"Unknown system {system!r}; expected one of {tuple(SYSTEMS)}")
+    return Parameters(**{**SYSTEMS[system], **overrides})
 
 
 def select_device(requested: str = "auto") -> str:
@@ -162,7 +180,7 @@ def _validate_simulation(M: int, dt: float, t_final: float) -> None:
 
 
 def _pair_update_constants(params: Parameters, step_dt: float) -> tuple[float, float, float, float]:
-    """Precompute scalar decay & shift constants for concordant and discordant pairs."""
+    """Precompute scalar decay and shift constants for concordant and discordant pairs."""
     sc_alpha = params.rho * params.sc0
     sc_sigma = params.rho * (params.sc0 + params.sc1)
     if sc_sigma > 0.0:
@@ -223,7 +241,6 @@ def simulate_particle_system(
     if backend != "cpu" and torch is None:
         raise RuntimeError("PyTorch is required for the selected accelerator")
 
-    # Precompute nominal-dt constants once
     nom_decay_c, nom_shift_c, nom_decay_d, nom_shift_d = _pair_update_constants(params, dt)
     nom_rec_prob = float(-np.expm1(-params.eta * params.gamma * dt))
 
@@ -236,7 +253,6 @@ def simulate_particle_system(
             torch.rand(M, device=target, dtype=dtype_t, generator=generator) < params.p1
         ).to(dtype_t)
         s = 1.0 - x
-        # Rank-1 initialization of K without chunked boolean masks
         K = (
             params.p00 * torch.outer(s, s)
             + params.p01 * (torch.outer(s, x) + torch.outer(x, s))
@@ -257,7 +273,6 @@ def simulate_particle_system(
             q = x.mean()
             Kx = K @ x
             Ks = K @ susceptible
-            # Exact quadratic forms replace O(M^2) masked reductions
             pd = (2.0 * torch.dot(susceptible, Kx)) / divisor
             pc0 = torch.dot(susceptible, Ks) / divisor
             pc1 = torch.dot(x, Kx) / divisor
@@ -306,10 +321,8 @@ def simulate_particle_system(
                 dc, sc, dd, sd = _pair_update_constants(params, step_dt)
                 p_rec = float(-np.expm1(-params.eta * params.gamma * step_dt))
 
-            # Rank-1 concordant indicator: 1 if x_i == x_j else 0
             susceptible = 1.0 - x
             concordant = torch.outer(x, x) + torch.outer(susceptible, susceptible)
-            # In-place affine update: K <- K * (dd + (dc - dd)*concordant) + (sd + (sc - sd)*concordant)
             decay_mat = concordant * (dc - dd) + dd
             K.mul_(decay_mat)
             K.add_(concordant, alpha=(sc - sd))

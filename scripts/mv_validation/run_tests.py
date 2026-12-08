@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run numerical validation experiments for the coevolving SIS MV limit.
+"""Run numerical validation experiments for the coevolving SIS McKean--Vlasov limit.
 
 The script only reads existing Rust output; it never builds or launches the Rust
 simulator. Generated summaries and 300-dpi figures are written below output/.
@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+from dataclasses import dataclass
+import json
 import re
 import sys
 from pathlib import Path
@@ -18,10 +20,18 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+
+try:
+    from tqdm.auto import tqdm
+except ImportError:  # Fallback if tqdm is not installed
+    def tqdm(iterable: Iterable, **_kwargs: object) -> Iterable:  # type: ignore[misc]
+        return iterable
+
 from mvsis import (
     Parameters,
     closed_rhs,
     hierarchy_rhs,
+    make_params,
     select_device,
     simulate_particle_system,
     solve_closed_ode,
@@ -32,8 +42,150 @@ ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_ROOT = ROOT / "output"
 RESULTS = OUTPUT_ROOT / "mv_validation"
 PARAMETER_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)")
-BASE_VOTER = dict(sd0=0.0, sd1=1.0, sc0=1.0, sc1=0.0)
-RUST_TO_LOCAL = {"n": "M", "q": "q", "p_d": "p_d", "p_c0": "p_c0", "p_c1": "p_c1"}
+
+
+@dataclass(frozen=True)
+class SuiteConfig:
+    """Centralized configuration for all validation experiments (T1--T5)."""
+
+    # T1: Exact proposition-1 hierarchy residual
+    t1_system: str = "S3"
+    t1_beta: float = 4.0
+    t1_p1: float = 0.1
+    t1_sizes: tuple[int, ...] = (300, 600, 1200)
+    t1_dts: tuple[float, ...] = (0.02, 0.01, 0.005)
+    t1_final_time: float = 10.0
+    t1_repeats: int = 20
+
+    # T2: 4D closure bias across S3 (forward/fast), S2 (bistable), and S4 (Hopf)
+    t2_M: int = 2000
+    t2_dt: float = 0.02
+    t2_sample_dt: float = 0.1
+    t2_repeats: int = 20
+
+    # T3: Propagation of chaos rate O(M^{-1/2})
+    t3_system: str = "S3"
+    t3_beta: float = 4.0
+    t3_p1: float = 0.1
+    t3_sizes: tuple[int, ...] = (250, 500, 1000, 2000, 4000)
+    t3_ref_M: int = 16000
+    t3_ref_repeats: int = 5
+    t3_repeats: int = 25
+    t3_final_time: float = 15.0
+    t3_dt: float = 0.02
+    t3_sample_dt: float = 0.1
+
+    # T4: Fast-rewiring closure defect scaling (rho -> infinity)
+    t4_M: int = 4000
+    t4_rhos: tuple[float, ...] = (0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0)
+    t4_tail_min_rho: float = 5.0
+    t4_beta: float = 6.0
+    t4_sc0: float = 2.0
+    t4_sc1: float = 1.0
+    t4_sd0: float = 1.0
+    t4_sd1: float = 2.0
+    t4_p1: float = 0.1
+    t4_repeats: int = 15
+    t4_final_time: float = 15.0
+    t4_sample_dt: float = 0.1
+
+    # T5: Slow-manifold collapse in (q, p_d)
+    t5_systems: tuple[str, ...] = ("S3", "S4")
+    t5_M: int = 2000
+    t5_repeats: int = 5
+    t5_dt: float = 0.02
+    t5_sample_dt: float = 0.1
+
+
+DEFAULT_CONFIG = SuiteConfig()
+
+QUICK_CONFIG = SuiteConfig(
+    t1_sizes=(40, 80, 120),
+    t1_dts=(0.1, 0.05, 0.025),
+    t1_final_time=0.3,
+    t1_repeats=2,
+    t2_M=120,
+    t2_dt=0.04,
+    t2_repeats=2,
+    t3_sizes=(20, 40, 80),
+    t3_ref_M=120,
+    t3_ref_repeats=2,
+    t3_repeats=2,
+    t3_final_time=0.6,
+    t3_dt=0.04,
+    t4_M=100,
+    t4_rhos=(0.5, 1.0, 2.0, 5.0),
+    t4_tail_min_rho=1.0,
+    t4_repeats=2,
+    t4_final_time=0.6,
+    t5_M=100,
+    t5_repeats=1,
+    t5_dt=0.04,
+)
+
+
+def t2_scenarios(quick: bool) -> list[tuple[str, Parameters, float]]:
+    """Declarative scenarios covering S3 (forward & fast), S2 (bistable), and S4 (Hopf)."""
+    t_s3_mod = 0.6 if quick else 25.0
+    t_s3_fast = 0.6 if quick else 15.0
+    t_s2_bis = 0.6 if quick else 40.0
+    t_s4_hopf = 0.6 if quick else 40.0
+    return [
+        ("T2a_S3_moderate", make_params("S3", beta=4.0, p1=0.10), t_s3_mod),
+        ("T2b_S3_fast_infection", make_params("S3", beta=22.0, rho=10.0, p1=0.10), t_s3_fast),
+        ("T2c_S2_bistable_low", make_params("S2", beta=3.2, p1=0.05, p00=0.35, p01=0.15, p11=0.40), t_s2_bis),
+        ("T2c_S2_bistable_high", make_params("S2", beta=3.2, p1=0.50, p00=0.35, p01=0.15, p11=0.40), t_s2_bis),
+        ("T2d_S4_hopf_low", make_params("S4", beta=20.0, p1=0.05, p00=0.20, p01=0.05, p11=0.07), t_s4_hopf),
+        ("T2d_S4_hopf_high", make_params("S4", beta=20.0, p1=0.50, p00=0.20, p01=0.05, p11=0.07), t_s4_hopf),
+    ]
+
+
+T5_INITIAL_GRIDS: dict[str, tuple[float, float, tuple[tuple[float, float, float, float], ...]]] = {
+    "S3": (
+        25.0,
+        4.0,
+        (
+            (0.05, 0.2, 0.1, 0.3),
+            (0.10, 0.5, 0.5, 0.5),
+            (0.20, 0.8, 0.2, 0.4),
+            (0.40, 0.3, 0.7, 0.6),
+            (0.65, 0.6, 0.3, 0.8),
+            (0.90, 0.9, 0.5, 0.9),
+        ),
+    ),
+    "S4": (
+        40.0,
+        20.0,
+        (
+            (0.03, 0.1, 0.02, 0.05),
+            (0.05, 0.2, 0.05, 0.07),
+            (0.10, 0.4, 0.05, 0.10),
+            (0.30, 0.2, 0.05, 0.07),
+            (0.50, 0.2, 0.05, 0.07),
+            (0.80, 0.5, 0.10, 0.30),
+        ),
+    ),
+}
+
+
+def t5_initial_conditions(system: str) -> tuple[float, list[tuple[str, Parameters]]]:
+    if system not in T5_INITIAL_GRIDS:
+        raise KeyError(f"No T5 initial condition grid registered for system {system!r}")
+    t_final, beta, grid = T5_INITIAL_GRIDS[system]
+    specs = [
+        (f"IC{i + 1}", make_params(system, beta=beta, p1=p1, p00=p00, p01=p01, p11=p11))
+        for i, (p1, p00, p01, p11) in enumerate(grid)
+    ]
+    return t_final, specs
+
+
+def load_config(args: argparse.Namespace) -> SuiteConfig:
+    base = QUICK_CONFIG if args.quick else DEFAULT_CONFIG
+    if args.config is None:
+        return base
+    payload = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    fields = {k: tuple(v) if isinstance(v, list) else v for k, v in payload.items()}
+    return SuiteConfig(**{**base.__dict__, **fields})
 
 
 def bootstrap_mean(values: Sequence[float], rng: np.random.Generator) -> tuple[float, float, float]:
@@ -87,7 +239,9 @@ def bootstrap_slope(
         )
         weights = 1.0 / np.maximum(errors, 1e-6) ** 2
         design = np.column_stack((np.ones_like(log_x), log_x))
-        coefficients = np.linalg.solve(design.T @ (weights[:, None] * design), design.T @ (weights * log_y))
+        coefficients = np.linalg.solve(
+            design.T @ (weights[:, None] * design), design.T @ (weights * log_y)
+        )
         return float(coefficients[1])
 
     point = estimate(replicate_values)
@@ -308,8 +462,10 @@ def simulate_many(
     dtype: str = "auto",
     sample_dt: float | None = None,
     seed_offset: int = 0,
+    desc: str | None = None,
 ) -> list[dict[str, np.ndarray]]:
     sample_every = max(1, int(round(sample_dt / dt))) if sample_dt else 1
+    iterator = tqdm(range(repeats), desc=desc or f"M={M}", leave=False)
     return [
         simulate_particle_system(
             M,
@@ -321,7 +477,7 @@ def simulate_many(
             dtype=dtype,
             sample_every=sample_every,
         )
-        for index in range(repeats)
+        for index in iterator
     ]
 
 
@@ -329,19 +485,17 @@ def local_trajectories(results: Sequence[dict[str, np.ndarray]]) -> list[dict[st
     return [{key: value for key, value in result.items()} for result in results]
 
 
-def test_t1(args: argparse.Namespace, device: str, rng: np.random.Generator) -> None:
-    if args.quick:
-        sizes, steps, final_time, repeats = [40, 80, 120], [0.1, 0.05, 0.025], 0.3, min(args.repeats or 20, 2)
-    else:
-        sizes, steps, final_time, repeats = [300, 600, 1200], [0.02, 0.01, 0.005], 10.0, args.repeats or 20
-    params = Parameters(**BASE_VOTER, beta=4, rho=1, gamma=1, eta=1, p1=0.1)
+def test_t1(args: argparse.Namespace, cfg: SuiteConfig, device: str, rng: np.random.Generator) -> None:
+    sizes, steps, final_time = cfg.t1_sizes, cfg.t1_dts, cfg.t1_final_time
+    repeats = args.repeats or cfg.t1_repeats
+    params = make_params(cfg.t1_system, beta=cfg.t1_beta, p1=cfg.t1_p1)
     rows: list[dict[str, object]] = []
     residuals: dict[tuple[int, float], list[np.ndarray]] = {}
     for M in sizes:
         for dt in steps:
             residuals[(M, dt)] = []
-            print(f"T1: M={M}, dt={dt:g}, replicates={repeats}", flush=True)
-            for replicate in range(repeats):
+            print(f"T1 ({cfg.t1_system}): M={M}, dt={dt:g}, replicates={repeats}", flush=True)
+            for replicate in tqdm(range(repeats), desc=f"T1 M={M} dt={dt:g}", leave=False):
                 path = simulate_particle_system(
                     M,
                     params,
@@ -423,70 +577,36 @@ def test_t1(args: argparse.Namespace, device: str, rng: np.random.Generator) -> 
             handles, _ = axis.get_legend_handles_labels()
             if handles:
                 axis.legend(frameon=False, fontsize=8)
-    for axis in axes.flat:
-        axis.grid(True, which="both", alpha=0.25)
     figure.tight_layout()
     save_figure(figure, "T1_exact_hierarchy.png")
 
 
-def t2_scenarios(quick: bool) -> list[tuple[str, Parameters, float]]:
-    if quick:
-        moderate_t = fast_t = bistable_t = 0.6
-    else:
-        moderate_t, fast_t, bistable_t = 25.0, 15.0, 40.0
-    return [
-        ("T2a_moderate", Parameters(**BASE_VOTER, beta=4, rho=1, p1=0.1), moderate_t),
-        ("T2b_fast_infection", Parameters(**BASE_VOTER, beta=22, rho=10, p1=0.1), fast_t),
-        (
-            "T2c_S4_low",
-            Parameters(sd0=0.003, sd1=4.176, sc0=0.056, sc1=0.013, rho=0.63, beta=20, p1=0.05, p00=0.2, p01=0.05, p11=0.07),
-            bistable_t,
-        ),
-        (
-            "T2c_S4_high",
-            Parameters(sd0=0.003, sd1=4.176, sc0=0.056, sc1=0.013, rho=0.63, beta=20, p1=0.50, p00=0.2, p01=0.05, p11=0.07),
-            bistable_t,
-        ),
-    ]
-
-
-def test_t2(args: argparse.Namespace, device: str, rng: np.random.Generator, rust: Sequence[Path]) -> None:
-    M = 120 if args.quick else 3000
-    repeats = min(args.repeats or 20, 2) if args.quick else args.repeats or 20
-    dt = 0.04 if args.quick else 0.02
-    sample_dt = 0.1 if args.quick else 0.1
+def test_t2(
+    args: argparse.Namespace, cfg: SuiteConfig, device: str, rng: np.random.Generator, rust: Sequence[Path]
+) -> None:
+    M = cfg.t2_M
+    repeats = args.repeats or cfg.t2_repeats
+    dt = cfg.t2_dt
+    sample_dt = cfg.t2_sample_dt
+    scenarios = t2_scenarios(args.quick)
     rows: list[dict[str, object]] = []
-    figure, axes = plt.subplots(2, 2, figsize=(12, 8), sharex=False)
-    for scenario_index, (scenario, params, t_final) in enumerate(t2_scenarios(args.quick)):
+    n_rows = int(np.ceil(len(scenarios) / 2))
+    figure, axes = plt.subplots(n_rows, 2, figsize=(12, 4 * n_rows), sharex=False)
+    for scenario_index, (scenario, params, t_final) in enumerate(scenarios):
         print(f"T2: {scenario}, M={M}, replicates={repeats}", flush=True)
         grid = np.linspace(0.0, t_final, max(2, int(round(t_final / sample_dt)) + 1))
-        if scenario == "T2c_S4_high":
-            results = []
-            attempts = 0
-            while len(results) < repeats and attempts < repeats * 20:
-                candidate = simulate_many(
-                    M,
-                    params,
-                    t_final,
-                    dt,
-                    1,
-                    device,
-                    dtype=args.dtype,
-                    sample_dt=sample_dt,
-                    seed_offset=20_000 + scenario_index * 10_000 + attempts,
-                )[0]
-                attempts += 1
-                if candidate["q"][-1] > 0:
-                    results.append(candidate)
-            if len(results) < repeats:
-                raise RuntimeError(
-                    f"Could not obtain {repeats} non-extinct upper-branch replicates for {scenario}"
-                )
-        else:
-            results = simulate_many(
-                M, params, t_final, dt, repeats, device, dtype=args.dtype, sample_dt=sample_dt,
-                seed_offset=20_000 + scenario_index * 10_000,
-            )
+        results = simulate_many(
+            M,
+            params,
+            t_final,
+            dt,
+            repeats,
+            device,
+            dtype=args.dtype,
+            sample_dt=sample_dt,
+            seed_offset=20_000 + scenario_index * 10_000,
+            desc=scenario,
+        )
         particle_paths = local_trajectories(results)
         particle_summary = save_ensemble_rows(
             rows, scenario, "(A) particles", grid, particle_paths, ("q", "p_d"), rng
@@ -527,21 +647,23 @@ def test_t2(args: argparse.Namespace, device: str, rng: np.random.Generator, rus
         axis.set_ylabel("density")
         axis.grid(alpha=0.25)
         axis.legend(fontsize=8, ncol=2, frameon=False)
+    for extra_axis in axes.flat[len(scenarios) :]:
+        extra_axis.set_visible(False)
     write_rows(RESULTS / "T2_closure_bias.csv", rows)
     figure.tight_layout()
     save_figure(figure, "T2_closure_bias.png")
 
 
-def test_t3(args: argparse.Namespace, device: str, rng: np.random.Generator, rust: Sequence[Path]) -> None:
-    if args.quick:
-        sizes, reference_size, repeats, final_time, dt = [20, 40, 80], 120, min(args.repeats or 25, 2), 0.6, 0.04
-    else:
-        sizes, reference_size, repeats, final_time, dt = [250, 500, 1000, 2000, 4000], 16000, args.repeats or 25, 15.0, 0.02
-    params = Parameters(**BASE_VOTER, beta=4, rho=1, gamma=1, eta=1, p1=0.1)
-    reference_repeats = 2 if args.quick else 5
-    sample_dt = 0.1
+def test_t3(
+    args: argparse.Namespace, cfg: SuiteConfig, device: str, rng: np.random.Generator, rust: Sequence[Path]
+) -> None:
+    sizes, reference_size = cfg.t3_sizes, cfg.t3_ref_M
+    repeats = args.repeats or cfg.t3_repeats
+    final_time, dt, sample_dt = cfg.t3_final_time, cfg.t3_dt, cfg.t3_sample_dt
+    params = make_params(cfg.t3_system, beta=cfg.t3_beta, p1=cfg.t3_p1)
+    reference_repeats = cfg.t3_ref_repeats
     grid = np.linspace(0.0, final_time, int(round(final_time / sample_dt)) + 1)
-    print(f"T3: high precision reference M={reference_size}, replicates={reference_repeats}", flush=True)
+    print(f"T3 ({cfg.t3_system}): reference M={reference_size}, replicates={reference_repeats}", flush=True)
     reference_paths = simulate_many(
         reference_size,
         params,
@@ -552,6 +674,7 @@ def test_t3(args: argparse.Namespace, device: str, rng: np.random.Generator, rus
         dtype="float32",
         sample_dt=sample_dt,
         seed_offset=30_000,
+        desc=f"T3 ref M={reference_size}",
     )
     reference = np.nanmean(align_trajectories(local_trajectories(reference_paths), grid, "q"), axis=0)
     errors_by_size: list[np.ndarray] = []
@@ -560,8 +683,16 @@ def test_t3(args: argparse.Namespace, device: str, rng: np.random.Generator, rus
         print(f"T3: M={M}, replicates={repeats}", flush=True)
         trajectories = local_trajectories(
             simulate_many(
-                M, params, final_time, dt, repeats, device, dtype=args.dtype,
-                sample_dt=sample_dt, seed_offset=31_000 + size_index * 1000
+                M,
+                params,
+                final_time,
+                dt,
+                repeats,
+                device,
+                dtype=args.dtype,
+                sample_dt=sample_dt,
+                seed_offset=31_000 + size_index * 1000,
+                desc=f"T3 M={M}",
             )
         )
         q_values = align_trajectories(trajectories, grid, "q")
@@ -710,22 +841,28 @@ def test_t3(args: argparse.Namespace, device: str, rng: np.random.Generator, rus
             capsize=3,
             label="Rust Gillespie",
         )
-    axis.set(xlabel="particle count, M", ylabel=r"$\sup_{t\leq T}\mathbb{E}|q_M(t)-q_{ref}(t)|$", title="Propagation of chaos")
+    axis.set(
+        xlabel="particle count, M",
+        ylabel=r"$\sup_{t\leq T}\mathbb{E}|q_M(t)-q_{\mathrm{ref}}(t)|$",
+        title=f"Propagation of chaos ({cfg.t3_system})",
+    )
     axis.grid(True, which="both", alpha=0.25)
     axis.legend(frameon=False)
     save_figure(figure, "T3_propagation_of_chaos.png")
     print(f"T3 weighted log-log slope: {slope:.3f} [{slope_low:.3f}, {slope_high:.3f}]")
 
 
-def test_t4(args: argparse.Namespace, device: str, rng: np.random.Generator, rust: Sequence[Path]) -> None:
-    if args.quick:
-        rhos, M, repeats, final_time = [0.5, 1.0, 2.0], 100, min(args.repeats or 15, 2), 0.6
-    else:
-        rhos, M, repeats, final_time = [0.5, 1, 2, 5, 10, 25, 50], 4000, args.repeats or 15, 15.0
+def test_t4(
+    args: argparse.Namespace, cfg: SuiteConfig, device: str, rng: np.random.Generator, rust: Sequence[Path]
+) -> None:
+    rhos, M = cfg.t4_rhos, cfg.t4_M
+    repeats = args.repeats or cfg.t4_repeats
+    final_time, sample_dt = cfg.t4_final_time, cfg.t4_sample_dt
     rows: list[dict[str, object]] = []
     time_rows: list[dict[str, object]] = []
     replicate_values: dict[str, list[np.ndarray]] = {
         "closure_sup_error": [],
+        "ensemble_closure_sup_error": [],
         "unbiased_variance": [],
         "unbiased_covariance": [],
     }
@@ -735,12 +872,30 @@ def test_t4(args: argparse.Namespace, device: str, rng: np.random.Generator, rus
     }
     for rho_index, rho in enumerate(rhos):
         dt = min(0.01, 0.02 / rho) if not args.quick else 0.04
-        params = Parameters(eta=1, beta=6, gamma=1, rho=rho, sc0=2, sc1=1, sd0=1, sd1=2, p1=0.1)
+        params = Parameters(
+            eta=1.0,
+            beta=cfg.t4_beta,
+            gamma=1.0,
+            rho=rho,
+            sc0=cfg.t4_sc0,
+            sc1=cfg.t4_sc1,
+            sd0=cfg.t4_sd0,
+            sd1=cfg.t4_sd1,
+            p1=cfg.t4_p1,
+        )
         print(f"T4: rho={rho:g}, M={M}, replicates={repeats}", flush=True)
-        grid = np.arange(0.0, final_time + 0.5 * 0.1, 0.1)
+        grid = np.arange(0.0, final_time + 0.5 * sample_dt, sample_dt)
         results = simulate_many(
-            M, params, final_time, dt, repeats, device, dtype=args.dtype,
-            sample_dt=0.1, seed_offset=40_000 + rho_index * 1000
+            M,
+            params,
+            final_time,
+            dt,
+            repeats,
+            device,
+            dtype=args.dtype,
+            sample_dt=sample_dt,
+            seed_offset=40_000 + rho_index * 1000,
+            desc=f"T4 rho={rho:g}",
         )
         paths = local_trajectories(results)
         qvalues = align_trajectories(paths, grid, "q")
@@ -765,9 +920,17 @@ def test_t4(args: argparse.Namespace, device: str, rng: np.random.Generator, rus
                 )
         ode = solve_closed_ode(params, grid)
         closure_errors = np.nanmax(np.abs(qvalues - ode[0][None, :]), axis=1)
+        # Bootstrap ensemble-mean sup error removes single-trajectory O(M^{-1/2}) shot noise
+        ens_draws = np.array(
+            [
+                float(np.nanmax(np.abs(np.nanmean(qvalues[rng.choice(repeats, repeats, replace=True)], axis=0) - ode[0])))
+                for _ in range(200)
+            ]
+        )
         variances = np.nanmean(variance_values, axis=1)
         covariances = np.nanmean(covariance_values, axis=1)
         replicate_values["closure_sup_error"].append(closure_errors)
+        replicate_values["ensemble_closure_sup_error"].append(ens_draws)
         replicate_values["unbiased_variance"].append(np.abs(variances))
         replicate_values["unbiased_covariance"].append(np.abs(covariances))
         signed_values["unbiased_variance"].append(variances)
@@ -784,8 +947,18 @@ def test_t4(args: argparse.Namespace, device: str, rng: np.random.Generator, rus
             )
     summary: list[dict[str, object]] = []
     slopes: dict[str, tuple[float, float, float]] = {}
+    tail_slopes: dict[str, tuple[float, float, float]] = {}
+    tail_indices = [i for i, r in enumerate(rhos) if r >= cfg.t4_tail_min_rho]
     for measure, samples in replicate_values.items():
         slopes[measure] = bootstrap_slope(rhos, samples, rng)
+        if len(tail_indices) >= 2:
+            tail_slopes[measure] = bootstrap_slope(
+                [rhos[i] for i in tail_indices],
+                [samples[i] for i in tail_indices],
+                rng,
+            )
+        else:
+            tail_slopes[measure] = slopes[measure]
     for index, rho in enumerate(rhos):
         row: dict[str, object] = {"rho": rho, "M": M, "replicates": repeats}
         for measure, samples in replicate_values.items():
@@ -798,6 +971,9 @@ def test_t4(args: argparse.Namespace, device: str, rng: np.random.Generator, rus
                     f"{measure}_slope": slopes[measure][0],
                     f"{measure}_slope_ci95_low": slopes[measure][1],
                     f"{measure}_slope_ci95_high": slopes[measure][2],
+                    f"{measure}_tail_slope": tail_slopes[measure][0],
+                    f"{measure}_tail_slope_ci95_low": tail_slopes[measure][1],
+                    f"{measure}_tail_slope_ci95_high": tail_slopes[measure][2],
                 }
             )
             if measure in signed_values:
@@ -809,7 +985,17 @@ def test_t4(args: argparse.Namespace, device: str, rng: np.random.Generator, rus
                         f"{measure}_ci95_high": signed_high,
                     }
                 )
-        matching_params = Parameters(eta=1, beta=6, gamma=1, rho=rho, sc0=2, sc1=1, sd0=1, sd1=2, p1=0.1)
+        matching_params = Parameters(
+            eta=1.0,
+            beta=cfg.t4_beta,
+            gamma=1.0,
+            rho=rho,
+            sc0=cfg.t4_sc0,
+            sc1=cfg.t4_sc1,
+            sd0=cfg.t4_sd0,
+            sd1=cfg.t4_sd1,
+            p1=cfg.t4_p1,
+        )
         rust_vars, rust_covs = [], []
         for path in rust:
             metadata = parse_rust_parameters(path)
@@ -825,23 +1011,37 @@ def test_t4(args: argparse.Namespace, device: str, rng: np.random.Generator, rus
                     target.extend(columns[key][np.isfinite(columns[key])].tolist())
         if rust_vars:
             row["rust_n_var_s_mean"] = float(np.mean(rust_vars))
-            row["rust_n_var_s_minus_split_half"] = float(np.mean(rust_vars) - np.mean(signed_values["unbiased_variance"][index]))
+            row["rust_n_var_s_minus_split_half"] = float(
+                np.mean(rust_vars) - np.mean(signed_values["unbiased_variance"][index])
+            )
         if rust_covs:
             row["rust_n_cov_s_mean"] = float(np.mean(rust_covs))
-            row["rust_n_cov_s_minus_split_half"] = float(np.mean(rust_covs) - np.mean(signed_values["unbiased_covariance"][index]))
+            row["rust_n_cov_s_minus_split_half"] = float(
+                np.mean(rust_covs) - np.mean(signed_values["unbiased_covariance"][index])
+            )
         summary.append(row)
     write_rows(RESULTS / "T4_unbiased_closure_audit_replicates.csv", rows)
     write_rows(RESULTS / "T4_unbiased_closure_audit_summary.csv", summary)
     write_rows(RESULTS / "T4_unbiased_closure_audit_timeseries.csv", time_rows)
     figure, axes = plt.subplots(1, 3, figsize=(14, 4.5))
-    columns = ("closure_sup_error", "unbiased_variance", "unbiased_covariance")
-    labels = ("sup |q_A - q_4D|", "unbiased Var(mu1 | X=0)", "unbiased Cov(mu1, mu0 | X=0)")
+    columns = ("ensemble_closure_sup_error", "unbiased_variance", "unbiased_covariance")
+    labels = (
+        r"$\sup_{t\leq T}|\bar{q}_A(t) - q_{4\mathrm{D}}(t)|$",
+        r"unbiased $\mathrm{Var}(\mu_1 \mid X=0)$",
+        r"unbiased $\mathrm{Cov}(\mu_1, \mu_0 \mid X=0)$",
+    )
     for axis, key, label in zip(axes, columns, labels):
-        means = [np.mean(sample) for sample in replicate_values[key]]
+        means = [float(np.mean(sample)) for sample in replicate_values[key]]
         axis.loglog(rhos, means, "o-", label=label)
-        slope, low, high = slopes[key]
-        xfit = np.geomspace(min(rhos), max(rhos), 100)
-        axis.loglog(xfit, means[0] * (xfit / rhos[0]) ** slope, "--", label=f"slope {slope:.2f} [{low:.2f}, {high:.2f}]")
+        tslope, tlow, thigh = tail_slopes[key]
+        if len(tail_indices) >= 2:
+            tail_rhos = np.geomspace(rhos[tail_indices[0]], max(rhos), 80)
+            axis.loglog(
+                tail_rhos,
+                means[tail_indices[0]] * (tail_rhos / rhos[tail_indices[0]]) ** tslope,
+                "--",
+                label=f"tail slope (rho>={cfg.t4_tail_min_rho:g}): {tslope:.2f} [{tlow:.2f}, {thigh:.2f}]",
+            )
         axis.set_xlabel("rewiring rate, rho")
         axis.set_ylabel(label)
         axis.grid(True, which="both", alpha=0.25)
@@ -850,50 +1050,32 @@ def test_t4(args: argparse.Namespace, device: str, rng: np.random.Generator, rus
     save_figure(figure, "T4_unbiased_closure_audit.png")
 
 
-def t5_initial_conditions(regime: str) -> list[tuple[str, Parameters]]:
-    if regime == "voter":
-        conditions = [
-            (0.05, 0.2, 0.1, 0.3),
-            (0.1, 0.5, 0.5, 0.5),
-            (0.2, 0.8, 0.2, 0.4),
-            (0.4, 0.3, 0.7, 0.6),
-            (0.65, 0.6, 0.3, 0.8),
-            (0.9, 0.9, 0.5, 0.9),
-        ]
-        base = dict(BASE_VOTER, beta=4, rho=1)
-    else:
-        conditions = [
-            (0.03, 0.1, 0.02, 0.05),
-            (0.05, 0.2, 0.05, 0.07),
-            (0.1, 0.4, 0.05, 0.1),
-            (0.3, 0.2, 0.05, 0.07),
-            (0.5, 0.2, 0.05, 0.07),
-            (0.8, 0.5, 0.1, 0.3),
-        ]
-        base = dict(sd0=0.003, sd1=4.176, sc0=0.056, sc1=0.013, beta=20, rho=0.63)
-    return [
-        (f"IC{i + 1}", Parameters(**base, p1=p1, p00=p00, p01=p01, p11=p11))
-        for i, (p1, p00, p01, p11) in enumerate(conditions)
-    ]
-
-
-def test_t5(args: argparse.Namespace, device: str, rng: np.random.Generator) -> None:
-    M = 100 if args.quick else 3000
-    repeats = 1 if args.quick else min(args.repeats or 5, 5)
-    dt = 0.04 if args.quick else 0.02
+def test_t5(args: argparse.Namespace, cfg: SuiteConfig, device: str, rng: np.random.Generator) -> None:
+    M = cfg.t5_M
+    repeats = min(args.repeats or cfg.t5_repeats, cfg.t5_repeats) if args.quick else (args.repeats or cfg.t5_repeats)
+    dt, sample_dt = cfg.t5_dt, cfg.t5_sample_dt
+    systems = cfg.t5_systems
     rows: list[dict[str, object]] = []
-    figure, axes = plt.subplots(2, 3, figsize=(15, 9))
-    for regime_index, regime in enumerate(("voter", "S4")):
-        t_final = 0.6 if args.quick else (25.0 if regime == "voter" else 40.0)
-        grid = np.arange(0.0, t_final + 0.05, 0.1)
-        regime_conditions = t5_initial_conditions(regime)
-        regime_params = regime_conditions[0][1]
-        trajectories_for_regime: list[tuple[str, dict[str, np.ndarray], np.ndarray]] = []
-        for ic_index, (label, params) in enumerate(regime_conditions):
-            print(f"T5: {regime} {label}, M={M}", flush=True)
+    figure, axes = plt.subplots(len(systems), 3, figsize=(15, 4.5 * len(systems)))
+    for system_index, system in enumerate(systems):
+        nominal_t, system_conditions = t5_initial_conditions(system)
+        t_final = 0.6 if args.quick else nominal_t
+        grid = np.arange(0.0, t_final + 0.5 * sample_dt, sample_dt)
+        system_params = system_conditions[0][1]
+        trajectories_for_system: list[tuple[str, dict[str, np.ndarray], np.ndarray]] = []
+        for ic_index, (label, params) in enumerate(system_conditions):
+            print(f"T5: {system} {label}, M={M}", flush=True)
             results = simulate_many(
-                M, params, t_final, dt, repeats, device, dtype=args.dtype, sample_dt=0.1,
-                seed_offset=50_000 + regime_index * 10_000 + ic_index * 100,
+                M,
+                params,
+                t_final,
+                dt,
+                repeats,
+                device,
+                dtype=args.dtype,
+                sample_dt=sample_dt,
+                seed_offset=50_000 + system_index * 10_000 + ic_index * 100,
+                desc=f"T5 {system} {label}",
             )
             particle_summary = summarize_ensemble(local_trajectories(results), grid, ("q", "p_d"), rng)
             ode = solve_closed_ode(params, grid)
@@ -902,11 +1084,11 @@ def test_t5(args: argparse.Namespace, device: str, rng: np.random.Generator) -> 
             for key, (_, low, high) in particle_summary.items():
                 trajectory[f"{key}_low"] = low
                 trajectory[f"{key}_high"] = high
-            trajectories_for_regime.append((label, trajectory, ode))
+            trajectories_for_system.append((label, trajectory, ode))
             for index, time in enumerate(grid):
                 rows.append(
                     {
-                        "regime": regime,
+                        "system": system,
                         "initial_condition": label,
                         "model": "A",
                         "time": float(time),
@@ -921,7 +1103,7 @@ def test_t5(args: argparse.Namespace, device: str, rng: np.random.Generator) -> 
                 )
                 rows.append(
                     {
-                        "regime": regime,
+                        "system": system,
                         "initial_condition": label,
                         "model": "B",
                         "time": float(time),
@@ -934,24 +1116,24 @@ def test_t5(args: argparse.Namespace, device: str, rng: np.random.Generator) -> 
                         "replicates": 1,
                     }
                 )
-        pooled_q = np.concatenate([trajectory["q"] for _, trajectory, _ in trajectories_for_regime])
-        pooled_pd = np.concatenate([trajectory["p_d"] for _, trajectory, _ in trajectories_for_regime])
+        pooled_q = np.concatenate([trajectory["q"] for _, trajectory, _ in trajectories_for_system])
+        pooled_pd = np.concatenate([trajectory["p_d"] for _, trajectory, _ in trajectories_for_system])
         coefficients = np.polyfit(pooled_q, pooled_pd, deg=2)
         time_spread, speed_spread = [], []
         for time_index, time in enumerate(grid):
             residuals = []
             speeds = []
-            for _, trajectory, ode in trajectories_for_regime:
+            for _, trajectory, ode in trajectories_for_system:
                 q, pd = trajectory["q"][time_index], trajectory["p_d"][time_index]
                 residuals.append(pd - np.polyval(coefficients, q))
-                qdot = closed_rhs(time, ode[:, time_index], regime_params)[0]
-                speeds.append(abs(qdot) / max(0.63 if regime == "S4" else 1.0, 1e-12))
+                qdot = closed_rhs(time, ode[:, time_index], system_params)[0]
+                speeds.append(abs(qdot) / max(system_params.rho, 1e-12))
             time_spread.append(float(np.std(residuals)))
             speed_spread.append((float(np.mean(speeds)), float(np.mean(np.abs(residuals)))))
         for index, time in enumerate(grid):
             rows.append(
                 {
-                    "regime": regime,
+                    "system": system,
                     "initial_condition": "transverse_spread",
                     "model": "quadratic-residual across ICs",
                     "time": float(time),
@@ -959,10 +1141,10 @@ def test_t5(args: argparse.Namespace, device: str, rng: np.random.Generator) -> 
                     "mean_abs_qdot_over_rho": speed_spread[index][0],
                 }
             )
-        phase_axis = axes[regime_index, 0]
-        time_axis = axes[regime_index, 1]
-        speed_axis = axes[regime_index, 2]
-        for label, trajectory, ode in trajectories_for_regime:
+        phase_axis = axes[system_index, 0]
+        time_axis = axes[system_index, 1]
+        speed_axis = axes[system_index, 2]
+        for label, trajectory, ode in trajectories_for_system:
             phase_axis.plot(trajectory["q"], trajectory["p_d"], linewidth=1.2, label=f"A {label}")
             phase_axis.fill_betweenx(
                 trajectory["p_d"],
@@ -971,16 +1153,16 @@ def test_t5(args: argparse.Namespace, device: str, rng: np.random.Generator) -> 
                 alpha=0.08,
             )
             phase_axis.plot(ode[0], ode[1], linestyle="--", alpha=0.75, linewidth=1.0)
-        phase_axis.set(title=f"{regime}: phase trajectories", xlabel="q", ylabel="p_d")
+        phase_axis.set(title=f"{system}: phase trajectories", xlabel="q", ylabel="p_d")
         phase_axis.grid(alpha=0.25)
         phase_axis.legend(ncol=2, fontsize=7, frameon=False)
         time_axis.plot(grid, time_spread, color="tab:purple", label="transverse spread")
-        time_axis.set(title=f"{regime}: spread vs time", xlabel="time", ylabel="spread in p_d")
+        time_axis.set(title=f"{system}: spread vs time", xlabel="time", ylabel="spread in p_d")
         time_axis.grid(alpha=0.25)
         time_axis.legend(fontsize=8, frameon=False)
         scatter = np.asarray(speed_spread)
         speed_axis.scatter(scatter[:, 0], scatter[:, 1], color="tab:green", s=18)
-        speed_axis.set(title=f"{regime}: spread vs |qdot|/rho", xlabel="|qdot| / rho", ylabel="mean |transverse residual|")
+        speed_axis.set(title=f"{system}: spread vs |qdot|/rho", xlabel="|qdot| / rho", ylabel="mean |transverse residual|")
         speed_axis.grid(alpha=0.25)
     write_rows(RESULTS / "T5_slow_manifold.csv", rows)
     figure.tight_layout()
@@ -994,6 +1176,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--device", choices=("auto", "cuda", "mps", "cpu"), default="auto")
     parser.add_argument("--dtype", choices=("auto", "float32", "float64"), default="auto")
     parser.add_argument("--repeats", type=int, help="Override the experiment's default replicate count")
+    parser.add_argument("--config", help="Optional JSON file overriding SuiteConfig fields")
     parser.add_argument("--quick", action="store_true", help="Use reduced sizes and durations for smoke testing")
     return parser
 
@@ -1002,6 +1185,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.repeats is not None and args.repeats < 1:
         raise ValueError("--repeats must be at least one")
+    cfg = load_config(args)
     device = select_device(args.device)
     rust_dir = resolve_rust_dir(args.rust_dir)
     files = rust_files(rust_dir)
@@ -1017,9 +1201,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     selected = list(tests) if args.test == "all" else [args.test]
     for name in selected:
         if name in {"T1", "T5"}:
-            tests[name](args, device, rng)
+            tests[name](args, cfg, device, rng)
         else:
-            tests[name](args, device, rng, files)
+            tests[name](args, cfg, device, rng, files)
     print(f"Validation outputs saved under {RESULTS}")
     return 0
 
