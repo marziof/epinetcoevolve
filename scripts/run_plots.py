@@ -23,16 +23,31 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_ROOT = PROJECT_ROOT / "output"
 
 # Edit this block for repeatable plots.
-PLOT_MODE = "multiple"  # single, multiple, errors, or bifurcation
-PLOT_FOLDER = "S4_single_n1000_T100.0-runs_rho0.63"  # "manual-runs"
-PLOT_PATTERN = "*.csv" #"*_nsim10-r*.csv"
-PLOT_COMPONENT = "both"  # both, vertex, or edge (single/multiple modes)
-PLOT_OUTPUT = f"plots/{PLOT_MODE}_{PLOT_FOLDER}_{PLOT_COMPONENT}.png"
-PLOT_PARAMETER = "beta"  # parameter used by bifurcation mode
-PLOT_MULTIPLE_PARAMETER_VALUE: float | None = 40.0  # e.g. 1.15; None keeps all matching values
-PLOT_GROUP_BY = "p1"  # separate bifurcation curves by this fixed parameter
-PLOT_PARAMETER_RANGE: tuple[float | None, float | None] = (1.4, 1.6)#(None, None) #(, 2)#(None, None)  # e.g. (0.5, 1.5)
-PLOT_P1_VALUES: list[float] | None = [0.5]  # e.g. [0.05], [0.05, 0.95], or None for all
+# PLOT_MODE = "multiple"  # single, multiple, errors, or bifurcation, "rho_critical", "rho_heatmap"
+# PLOT_FOLDER = "S3_explore_single_n5000_T200.0-runs_rho0.1"  # "manual-runs"
+# PLOT_PATTERN = "*.csv" #"*_nsim10-r*.csv"
+# PLOT_COMPONENT = "vertex"  # both, vertex, or edge (single/multiple modes)
+# PLOT_OUTPUT = f"plots/{PLOT_MODE}_{PLOT_FOLDER}_{PLOT_COMPONENT}_explore.png"
+# PLOT_PARAMETER = "beta"  # parameter used by bifurcation mode
+# PLOT_MULTIPLE_PARAMETER_VALUE: float | None = None #1.5 #40.0  # e.g. 1.15; None keeps all matching values
+# PLOT_GROUP_BY = "p1"  # separate bifurcation curves by this fixed parameter
+# PLOT_PARAMETER_RANGE: tuple[float | None, float | None] = (None, None)#(100, 5000)# (1.2, 1.3) #(, 2)  # e.g. (0.5, 1.5)
+# PLOT_P1_VALUES: list[float] | None = [0.05, 0.95] #[100, 500, 1000, 2000,5000]  # e.g. [0.05], [0.05, 0.95], or None for all
+
+PLOT_MODE = "multiple"
+PLOT_FOLDER = "S4_n_sweep_T200.0-runs_rho0.63" #"S3_explore_single_n5000_T200.0-runs_rho0.1" #"S3_grid__sweep_n2000_T200.0-runs_rho0.1"#"S3_explore_single_n5000_T200.0-runs_rho0.1"
+PLOT_PATTERN = "*.csv"
+PLOT_COMPONENT = "vertex"
+PLOT_PARAMETER = "beta" #"beta"
+PLOT_MULTIPLE_PARAMETER_VALUE = 25.0
+PLOT_OUTPUT = f"plots/TEST_{PLOT_MODE}_{PLOT_FOLDER}_{PLOT_COMPONENT}_{PLOT_PARAMETER}_{PLOT_MULTIPLE_PARAMETER_VALUE}.png"
+
+PLOT_PARAMETER_RANGE = (0, 20)
+PLOT_GROUP_BY = "p1"#"p1"
+#PLOT_P1_VALUES = [100, 500, 1000, 2000, 4000] #[0.05, 0.95]  # These filenames show p1=0.05
+PLOT_P1_VALUES = [0.11]  # None for all p1 values
+PLOT_N_VALUES = [8000]
+#PLOT_N_VALUES = [100, 500, 1000, 2000, 4000]  # None for all n
 PLOT_FINAL_WINDOW = 1.0
 PLOT_SHOW = False
 PLOT_ODE = True
@@ -320,68 +335,112 @@ def plot_multiple(
     path: Path,
     show: bool,
     p1_values: list[float] | None = None,
+    n_values: list[float] | None = None,
     pad_to_end: bool = True,
     component: str = "both",
+    group_parameter: str = "p1",
+    n_parameter: str = "n",
 ) -> None:
-    # If pad_to_end is True, pad each run's data to the end of the longest run
-    if pad_to_end:
-        longest_run = max(runs, key=lambda item: float(item[1]["time"].max()))
+    runs_list = list(runs)
+    if not runs_list:
+        raise ValueError("No runs provided to plot_multiple")
+
+    if n_values is not None:
+        runs_list = [
+            (source, data, params)
+            for source, data, params in runs_list
+            if n_parameter in params
+            and any(abs(float(params[n_parameter]) - allowed) < 1e-9 for allowed in n_values)
+        ]
+
+    if pad_to_end and runs_list:
+        longest_run = max(runs_list, key=lambda item: float(item[1]["time"].max()))
         end_time = float(longest_run[1]["time"].max())
         padded_runs = []
-        for source, data, params in runs:
+        for source, data, params in runs_list:
             padded_data = data.copy()
             for column in padded_data.columns:
                 if column != "time":
                     padded_data = pad_to_end_func(padded_data, column, end_time)
             padded_runs.append((source, padded_data, params))
-        runs = padded_runs
+        runs_list = padded_runs
 
     if component not in {"both", "vertex", "edge"}:
         raise ValueError("component must be both, vertex, or edge")
-    runs = list(runs)
-    selected: list[tuple[float, list[tuple[Path, pd.DataFrame, dict[str, str]]]]] = []
-    for p1 in sorted({float(params["p1"]) for _, _, params in runs if "p1" in params}):
-        if p1_values is not None and not any(abs(p1 - value) < 1e-9 for value in p1_values):
+
+    parameter_values = sorted({
+        float(params[group_parameter])
+        for _, _, params in runs_list
+        if group_parameter in params
+    })
+
+    selected = []
+    for value in parameter_values:
+        if p1_values is not None and not any(
+            abs(value - allowed) < 1e-9 for allowed in p1_values
+        ):
             continue
-        group = [(source, data, params) for source, data, params in runs
-                 if "p1" in params and abs(float(params["p1"]) - p1) < 1e-9]
+        group = [
+            (source, data, params)
+            for source, data, params in runs_list
+            if group_parameter in params
+            and abs(float(params[group_parameter]) - value) < 1e-9
+        ]
         if group:
-            selected.append((p1, group))
+            selected.append((value, group))
+
     if not selected:
-        raise ValueError("No runs matched the requested p1 values")
+        raise ValueError(f"No runs matched the requested {group_parameter} values")
     if sum(len(group) for _, group in selected) < 2:
         raise ValueError("Multiple-run mode requires at least two CSV files")
 
     sections = ["vertex", "edge"] if component == "both" else [component]
-    figure, axes = plt.subplots(len(sections), 1, figsize=(9, 4 * len(sections)),
-                                sharex=True, squeeze=False)
-    for p1, group in selected:
-        suffix = f" (p1={p1:g}, n={len(group)})"
+    figure, axes = plt.subplots(
+        len(sections), 1,
+        figsize=(9, 4 * len(sections)),
+        sharex=True, squeeze=False,
+    )
+
+    for value, group in selected:
+        suffix = f" ({group_parameter}={value:g}, runs={len(group)})"
         for index, section in enumerate(sections):
-            columns = vertex_columns(group[0][1]) if section == "vertex" else edge_columns(group[0][1])
+            columns = (
+                vertex_columns(group[0][1])
+                if section == "vertex"
+                else edge_columns(group[0][1])
+            )
             plot_mean_with_spread(axes[index, 0], group, columns, suffix)
+
         if PLOT_ODE:
             longest_run = max(group, key=lambda item: float(item[1]["time"].max()))
             mean_initial = longest_run[1].copy()
             for column in mean_initial.columns:
-                if column != "time":
-                    mean_initial[column] = pd.to_numeric(mean_initial[column], errors="coerce")
-            for column in mean_initial.columns:
-                if column != "time":
-                    values = [run_data.iloc[0][column] for _, run_data, _ in group if column in run_data]
-                    if values:
-                        mean_initial.loc[mean_initial.index[0], column] = np.mean(values)
-            plot_ode_sections(axes, mean_initial, group[0][2], sections, f" (p1={p1:g})")
+                if column == "time":
+                    continue
+                values = [
+                    data.iloc[0][column]
+                    for _, data, _ in group
+                    if column in data
+                ]
+                if values:
+                    mean_initial.loc[mean_initial.index[0], column] = np.mean(values)
+            plot_ode_sections(
+                axes, mean_initial, group[0][2], sections,
+                f" ({group_parameter}={value:g})",
+            )
+
     for index, section in enumerate(sections):
         axes[index, 0].set_title(
             ("Vertex" if section == "vertex" else "Edge") + " densities across runs",
             fontsize=PLOT_TITLE_SIZE,
         )
     axes[-1, 0].set_xlabel("time", fontsize=PLOT_LABEL_SIZE)
+
     for axis in axes[:, 0]:
         style_axis(axis)
         axis.grid(alpha=0.3)
         axis.legend(fontsize=PLOT_LEGEND_SIZE)
+
     figure.tight_layout()
     figure.savefig(path, dpi=300)
     if show:
@@ -530,31 +589,71 @@ def filter_runs_by_parameter(
 def run(mode: str, folder_name: str, pattern: str, output: str | None,
     parameter: str, group_by: str, window: float, show: bool,
     p1_values: list[float] | None = None,
+    n_values: list[float] | None = None,
     pad_to_end: bool = True,
     parameter_range: tuple[float | None, float | None] = (None, None),
     component: str = "both",
     multiple_parameter_value: float | None = None) -> Path:
-    if mode not in {"single", "multiple", "errors", "bifurcation"}:
+    if mode not in {"single", "multiple", "errors", "bifurcation", "rho_critical", "rho_heatmap"}:
         raise ValueError("mode must be single, multiple, errors, or bifurcation")
     if parameter_range[0] is not None and parameter_range[1] is not None and parameter_range[0] > parameter_range[1]:
         raise ValueError("parameter minimum cannot be greater than parameter maximum")
-    folder = resolve_folder(folder_name)
-    runs = load_runs(folder, pattern)
+    # folder = resolve_folder(folder_name)
+    # runs = load_runs(folder, pattern)
+    if PLOT_MODE in {"rho_critical", "rho_heatmap"}:
+        folders = sorted(OUTPUT_ROOT.glob("S3_grid__sweep_n2000_T200.0-runs_rho*"))
+        folders = [folder for folder in folders if folder.is_dir()]
+
+        if not folders:
+            raise FileNotFoundError("No matching rho sweep folders found")
+
+        runs = []
+        for folder in folders:
+            print(f"Loading {folder.name}")
+            runs.extend(load_runs(folder, PLOT_PATTERN))
+
+        folder = OUTPUT_ROOT
+    else:
+        folder = resolve_folder(PLOT_FOLDER)
+        runs = load_runs(folder, PLOT_PATTERN)
     if mode == "single":
         source, data, _ = runs[0]
         path = output_path(folder, output, f"{source.stem}-plot")
         plot_trajectory(data, source.stem, path, show, component, runs[0][2])
     elif mode == "multiple":
-        runs = filter_runs_by_parameter(runs, parameter, multiple_parameter_value)
+        runs = filter_runs_by_parameter(
+            runs, parameter, multiple_parameter_value
+        )
         path = output_path(folder, output, "multiple-runs")
-        plot_multiple(runs, path, show, p1_values, pad_to_end, component)
+        plot_multiple(
+            runs,
+            path,
+            show,
+            p1_values,
+            n_values,
+            pad_to_end,
+            component,
+            group_parameter=group_by,
+        )
     elif mode == "errors":
         source, data, _ = runs[0]
         path = output_path(folder, output, f"{source.stem}-errors")
         plot_errors(data, source.stem, path, show)
-    else:
+    elif mode == "bifurcation":
         path = output_path(folder, output, f"bifurcation-{parameter}")
         plot_bifurcation(runs, parameter, group_by, window, path, show, parameter_range)
+    elif mode == "rho_heatmap":
+        path = output_path(folder, output, "rho_beta_heatmap")
+        plot_rho_beta_heatmap(runs, window, path, show)
+    else:  # rho_critical
+        path = output_path(folder, output, "rho_vs_beta_crit")
+        plot_rho_vs_beta_crit(
+            runs=runs,
+            window=window,
+            path=path,
+            show=show,
+            extinction_tol=1e-3,
+        )
     print(f"Wrote {path}")
     return path
 
@@ -562,7 +661,7 @@ def run(mode: str, folder_name: str, pattern: str, output: str | None,
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manual", action="store_true", help="use the editable PLOT_* configuration")
-    parser.add_argument("--mode", choices=["single", "multiple", "errors", "bifurcation"])
+    parser.add_argument("--mode", choices=["single", "multiple", "errors", "bifurcation", "rho_critical", "rho_heatmap"])
     parser.add_argument("--folder", default=PLOT_FOLDER)
     parser.add_argument("--pattern", default=PLOT_PATTERN)
     parser.add_argument("--out", help="PNG path inside output/")
@@ -588,12 +687,12 @@ def parse_args() -> argparse.Namespace:
 
 
 def interactive() -> int:
-    mode = input("Plot type [single/multiple/errors/bifurcation] (single): ").strip() or "single"
+    mode = input("Plot type [single/multiple/errors/bifurcation/rho_critical/rho_heatmap] (single): ").strip() or "single"
     folder = input(f"Folder inside output/ [{PLOT_FOLDER}]: ").strip() or PLOT_FOLDER
     parameter = input(f"Bifurcation parameter [{PLOT_PARAMETER}]: ").strip() or PLOT_PARAMETER
     group_by = input(f"Separate curves by [{PLOT_GROUP_BY}]: ").strip() or PLOT_GROUP_BY
     run(mode, folder, PLOT_PATTERN, None, parameter, group_by, PLOT_FINAL_WINDOW, PLOT_SHOW,
-        PLOT_P1_VALUES, PAD_TO_END)
+        PLOT_P1_VALUES, PLOT_N_VALUES, PAD_TO_END)
     return 0
 
 
@@ -605,7 +704,7 @@ def main() -> int:
         if args.manual:
             run(PLOT_MODE, PLOT_FOLDER, PLOT_PATTERN, PLOT_OUTPUT,
                 PLOT_PARAMETER, PLOT_GROUP_BY, PLOT_FINAL_WINDOW, PLOT_SHOW,
-                PLOT_P1_VALUES, PAD_TO_END, PLOT_PARAMETER_RANGE, PLOT_COMPONENT,
+                PLOT_P1_VALUES, PLOT_N_VALUES, PAD_TO_END, PLOT_PARAMETER_RANGE, PLOT_COMPONENT,
                 PLOT_MULTIPLE_PARAMETER_VALUE)
         elif args.mode:
             run(args.mode, args.folder, args.pattern, args.out,
@@ -618,6 +717,253 @@ def main() -> int:
         print(f"Error: {error}", file=sys.stderr)
         return 2
     return 0
+
+
+
+# def main() -> int:
+#     global PLOT_ODE
+#     args = parse_args()
+#     PLOT_ODE = PLOT_ODE or args.ode
+
+#     try:
+#         if args.manual:
+#             folder = resolve_folder(PLOT_FOLDER)
+#             runs = load_runs(folder, PLOT_PATTERN)
+
+#             plot_rho_vs_beta_crit(
+#                 runs=runs,
+#                 window=PLOT_FINAL_WINDOW,
+#                 path=output_path(
+#                     folder,
+#                     "plots/rho_vs_beta_crit.png",
+#                     "rho_vs_beta_crit",
+#                 ),
+#                 show=PLOT_SHOW,
+#                 extinction_tol=1e-3,
+#             )
+#         elif args.mode:
+#             run(
+#                 args.mode, args.folder, args.pattern, args.out,
+#                 args.parameter, args.group_by, args.final_window, args.show,
+#                 args.p1, (args.parameter_min, args.parameter_max),
+#                 args.component, args.parameter_value,
+#             )
+#         else:
+#             return interactive()
+
+#     except (FileNotFoundError, ValueError, pd.errors.ParserError) as error:
+#         print(f"Error: {error}", file=sys.stderr)
+#         return 2
+
+#     return 0
+
+
+
+def plot_rho_vs_beta_crit(
+    runs: Iterable[tuple[Path, pd.DataFrame, dict[str, str]]],
+    window: float,
+    path: Path,
+    show: bool = False,
+    extinction_tol: float = 1e-3,
+) -> None:
+    """Plot rho vs the largest beta that converges approximately to zero."""
+
+    rows = []
+
+    # Use the same final-window average as plot_bifurcation().
+    for source, data, params in runs:
+        try:
+            rho = float(params["rho"])
+            beta = float(params["beta"])
+        except (KeyError, ValueError):
+            print(
+                f"Skipping {source.name}: missing numeric rho or beta",
+                file=sys.stderr,
+            )
+            continue
+
+        q_column = "q" if "q" in data.columns else "col1"
+        if q_column not in data.columns:
+            print(
+                f"Skipping {source.name}: no q or col1 column",
+                file=sys.stderr,
+            )
+            continue
+
+        q_final = final_value(data, q_column, window)
+        if not np.isfinite(q_final):
+            continue
+
+        rows.append({
+            "rho": rho,
+            "beta": beta,
+            "q_final": q_final,
+            "extinct": abs(q_final) <= extinction_tol,
+            "file": source.name,
+        })
+
+    summary = pd.DataFrame(rows)
+    if summary.empty:
+        raise ValueError("No usable runs found for rho vs beta_crit")
+
+    # Save all measured final densities for easy inspection.
+    summary = summary.sort_values(["rho", "beta"])
+    summary.to_csv(path.with_name(path.stem + "_all_values.csv"), index=False)
+
+    print("\nFinal densities for each sweep:")
+    print(summary[["rho", "beta", "q_final", "extinct"]].to_string(index=False))
+
+    critical_points = []
+
+    # For each rho, select the largest beta classified as extinct.
+    for rho, group in summary.groupby("rho"):
+        extinct_runs = group[group["extinct"]]
+
+        if extinct_runs.empty:
+            print(
+                f"rho={rho:g}: no beta has q_final <= {extinction_tol:g}; "
+                "skipping"
+            )
+            continue
+
+        beta_crit = float(extinct_runs["beta"].max())
+
+        # Report the next sampled beta, if one exists.
+        higher_beta = group[group["beta"] > beta_crit]
+        beta_first_endemic = (
+            float(higher_beta["beta"].min())
+            if not higher_beta.empty
+            else np.nan
+        )
+
+        critical_points.append({
+            "rho": rho,
+            "beta_crit": beta_crit,
+            "beta_first_higher": beta_first_endemic,
+            "q_at_beta_crit": float(
+                extinct_runs.loc[extinct_runs["beta"].idxmax(), "q_final"]
+            ),
+        })
+
+        print(
+            f"rho={rho:g}: beta_crit={beta_crit:g}, "
+            f"next sampled beta={beta_first_endemic:g}"
+            if np.isfinite(beta_first_endemic)
+            else f"rho={rho:g}: beta_crit={beta_crit:g} "
+                 "(no higher beta sampled)"
+        )
+
+    critical = pd.DataFrame(critical_points)
+
+    if critical.empty:
+        raise ValueError(
+            "No extinct runs found. Check the printed final densities "
+            "and increase extinction_tol if appropriate."
+        )
+
+    critical = critical.sort_values("rho")
+    critical.to_csv(path.with_suffix(".csv"), index=False)
+
+    fig, ax = plt.subplots(figsize=(8, 5))
+    ax.plot(critical["rho"], critical["beta_crit"], marker="o")
+    ax.set_xlabel("rho", fontsize=PLOT_LABEL_SIZE)
+    ax.set_ylabel(r"$\beta_{\mathrm{crit}}$", fontsize=PLOT_LABEL_SIZE)
+    ax.set_title(
+        "Largest beta with approximately zero final density",
+        fontsize=PLOT_TITLE_SIZE,
+    )
+    style_axis(ax)
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(path, dpi=300)
+
+    if show:
+        plt.show()
+
+    plt.close(fig)
+
+    print(f"Wrote {path}")
+    print(f"Wrote {path.with_suffix('.csv')}")
+    print(f"Wrote {path.with_name(path.stem + '_all_values.csv')}")
+
+
+def plot_rho_beta_heatmap(
+    runs: Iterable[tuple[Path, pd.DataFrame, dict[str, str]]],
+    window: float,
+    path: Path,
+    show: bool = False,
+) -> None:
+    """Heatmap of final vertex-1 density over (beta, rho)."""
+
+    rows = []
+    for source, data, params in runs:
+        try:
+            rho = float(params["rho"])
+            beta = float(params["beta"])
+        except (KeyError, ValueError):
+            print(f"Skipping {source.name}: missing rho or beta", file=sys.stderr)
+            continue
+
+        q_column = "q" if "q" in data.columns else "col1"
+        if q_column not in data.columns:
+            print(f"Skipping {source.name}: missing q or col1", file=sys.stderr)
+            continue
+
+        q_final = final_value(data, q_column, window)
+        if np.isfinite(q_final):
+            rows.append({
+                "rho": rho,
+                "beta": beta,
+                "q_final": q_final,
+                "file": source.name,
+            })
+
+    summary = pd.DataFrame(rows)
+    if summary.empty:
+        raise ValueError("No usable runs found for rho-beta heatmap")
+
+    # Average duplicate runs at the same (rho, beta).
+    grid = summary.pivot_table(
+        index="rho",
+        columns="beta",
+        values="q_final",
+        aggfunc="mean",
+    ).sort_index().sort_index(axis=1)
+
+    summary.to_csv(path.with_name(path.stem + "_all_values.csv"), index=False)
+    grid.to_csv(path.with_suffix(".csv"))
+
+    fig, ax = plt.subplots(figsize=(9, 6))
+
+    # Mask missing combinations rather than treating them as zero.
+    values = np.ma.masked_invalid(grid.to_numpy(dtype=float))
+    mesh = ax.pcolormesh(
+        grid.columns.to_numpy(dtype=float),
+        grid.index.to_numpy(dtype=float),
+        values,
+        shading="nearest",
+        cmap="viridis",
+    )
+
+    colorbar = fig.colorbar(mesh, ax=ax)
+    colorbar.set_label("Final vertex-1 density", fontsize=PLOT_LABEL_SIZE)
+
+    ax.set_xlabel(r"$\beta$", fontsize=PLOT_LABEL_SIZE)
+    ax.set_ylabel(r"$\rho$", fontsize=PLOT_LABEL_SIZE)
+    ax.set_title(
+        f"Final infection density (last {window:g} time units)",
+        fontsize=PLOT_TITLE_SIZE,
+    )
+    style_axis(ax)
+    fig.tight_layout()
+    fig.savefig(path, dpi=300)
+
+    if show:
+        plt.show()
+    plt.close(fig)
+
+    print(f"Wrote {path}")
+    print(f"Wrote {path.with_suffix('.csv')}")
 
 
 if __name__ == "__main__":

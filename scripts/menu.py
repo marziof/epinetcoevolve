@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import itertools
+import math
 import os
 import shlex
 import subprocess
@@ -52,7 +53,7 @@ BOOL_FLAGS = ("dump_adj", "stop_at_polarisation", "densities_only")
 # Edit this block for repeatable experiments, then run:
 #     python scripts/menu.py --manual
 # Available modes: "single", "closure", and "sweep".
-MANUAL_MODE = "sweep"
+MANUAL_MODE = "sweep" #"sweep"
 # MANUAL_VALUES: dict[str, Any] = {
 #     **DEFAULTS,
 #     "n": 500,
@@ -64,21 +65,21 @@ MANUAL_MODE = "sweep"
 
 MANUAL_VALUES: dict[str, Any] = {
     **DEFAULTS,
-    "n": 5000,
-    "rho": 0.1,
+    "n": 1000,
+    "rho": 0.63,
     "eta": 1.0,
-    "beta": 1.0,
+    "beta": 20.0,
     "gamma": 1.0,
-    "sd0": 0.291,
-    "sd1": 1.424,
+    "sd0": 0.003,
+    "sd1": 4.176,
     "sc0": 0.056,
-    "sc1": 0.412,
-    "p1": 0.05,
-    "p00": 0.5,
-    "p01": 0.5,
-    "p11": 0.5,
-    "sample_delta": 0.1,
-    "t_max": 100.0,
+    "sc1": 0.013,
+    "p1": 0.09,
+    "p00": 0.2,
+    "p01": 0.05,
+    "p11": 0.07,
+    "sample_delta": 0.05,
+    "t_max": 200.0,
     "burn_in": 2.0,
     "diagnostic_fraction": 1.0,
     "seed": "42",
@@ -90,7 +91,25 @@ MANUAL_VALUES: dict[str, Any] = {
     # "sc0": 0.056,
     # "sc1": 0.013,
 
-name = "S2"
+#S3
+    #   "sd0": 0.0,
+    #     "sd1": 1.0,
+    #     "sc0": 1.0,
+    #     "sc1": 0.0,
+
+#S1
+    #   "sd0": 0.05,
+    #     "sd1": 0.95,
+    #     "sc0": 0.95,
+    #     "sc1": 0.05,
+
+# S2
+    # "sd0": 1.424,
+    # "sd1": 0.291,
+    # "sc0": 0.056,
+    # "sc1": 0.412,
+
+name = "S4_n"#"S3_n"#"S3_IC" #"S3_n_sweep"
 #S1 = slice 1
 
 mode_string = f"{MANUAL_MODE}"
@@ -98,15 +117,29 @@ if MANUAL_MODE == "closure":
     mode_string += f"_diag_frac{MANUAL_VALUES['diagnostic_fraction']}"
 
 
-MANUAL_REPEATS = 6
+MANUAL_REPEATS = 5
 s_string = f"sd0{MANUAL_VALUES['sd0']}_d1{MANUAL_VALUES['sd1']}_c0{MANUAL_VALUES['sc0']}_c1{MANUAL_VALUES['sc1']}"
-MANUAL_FOLDER = f"{name}_{mode_string}_n{MANUAL_VALUES['n']}_T{MANUAL_VALUES['t_max']}-runs_rho{MANUAL_VALUES['rho']}"
-MANUAL_NAME = f"params_beta{MANUAL_VALUES['beta']}_{s_string}_p1{MANUAL_VALUES['p1']}_nsim{MANUAL_REPEATS}"
+MANUAL_FOLDER = f"{name}_{mode_string}_T{MANUAL_VALUES['t_max']}-runs_rho{MANUAL_VALUES['rho']}"#f"{name}_{mode_string}_n{MANUAL_VALUES['n']}_T{MANUAL_VALUES['t_max']}-runs_rho{MANUAL_VALUES['rho']}"
+MANUAL_NAME = f"params_n{MANUAL_VALUES['n']}_beta{MANUAL_VALUES['beta']}_rho{MANUAL_VALUES['rho']}_{s_string}_p1{MANUAL_VALUES['p1']}_p01{MANUAL_VALUES['p01']}_nsim{MANUAL_REPEATS}"
+# MANUAL_SWEEP = {
+#     "parameter": "n",
+#     "values": [1200, 1500, 2500]#[0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0, 13.0, 14.0, 15.0, 16.0]#[0.0, 0.5, 1.0, 1.5] #[500, 1000, 2000, 3000],#[1.12, 1.38],
+# }
 MANUAL_SWEEP = {
-    "parameter": "beta",
-    "values": [2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.75]#[500, 1000, 2000, 3000],#[1.12, 1.38],#[0.5, 1.0, 1.25, 1.5, 1.65, 1.85, 2.0, 2.25, 2.5, 3.0, 4.0, 5.0],
+    # Cartesian grid: every beta value is paired with every sd0 value.
+    # Fill these lists with the grid you want to run.
+    "parameters": {
+       # "beta": list(range(1, 10)),
+        "n": [1000, 2000, 3000],
+    },
+    # Paired initial-condition scenarios (not a Cartesian product of p1 and p01).
+    # p00 and p11 remain at their MANUAL_VALUES.
+    # "initial_conditions": [
+    #     {"p1": 0.1, "p01": 0.1},  # low initial infection
+    #     {"p1": 0.9, "p01": 0.9},  # high initial infection
+    # ],
 }
-
+#[2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.75]
 #slice1
     # "sd0": 0.05,
     # "sd1": 0.95,
@@ -169,6 +202,22 @@ def output_directory(folder: str) -> Path:
     return candidate
 
 
+def simulation_name(values: dict[str, Any], repeat: int) -> str:
+    keys = (
+        "n", "beta", "rho", "eta", "gamma",
+        "sd0", "sd1", "sc0", "sc1",
+        "p1", "p00", "p01", "p11",
+        "t_max", "sample_delta",
+    )
+
+    parameters = "_".join(
+        f"{key}{values[key]:g}" if isinstance(values[key], (int, float))
+        else f"{key}{values[key]}"
+        for key in keys
+    )
+
+    return f"{parameters}_r{repeat + 1}"
+
 def output_path(folder: str, name: str | None) -> Path:
     directory = output_directory(folder)
     stem = name or f"simulation-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
@@ -229,27 +278,97 @@ def run_manual(binary_arg: str | None, build: bool, dry_run: bool) -> int:
         for repeat in range(repeats):
             task_values = dict(values)
             task_values["seed"] = next_seed(values["seed"], repeat)
-            name = f"{MANUAL_NAME}-r{repeat + 1}" if repeats > 1 else MANUAL_NAME
+            #name = f"{MANUAL_NAME}-r{repeat + 1}" if repeats > 1 else MANUAL_NAME
+            name = simulation_name(task_values, repeat)
             result = run(task_values, binary_arg, MANUAL_FOLDER, name,
                          build, dry_run)
             if result != 0:
                 return result
         return 0
 
-    parameter = MANUAL_SWEEP["parameter"]
-    sweep_values = MANUAL_SWEEP["values"]
-    if parameter not in NUMERIC_FLAGS:
-        raise ValueError("MANUAL_SWEEP['parameter'] must be a numeric simulation flag")
+    parameters = MANUAL_SWEEP.get("parameters", {})
+    initial_conditions = MANUAL_SWEEP.get("initial_conditions", [{}])
 
-    for value, repeat in itertools.product(sweep_values, range(repeats)):
-        task_values = dict(values)
-        task_values[parameter] = value
-        task_values["seed"] = next_seed(values["seed"], repeat)
-        name = f"{MANUAL_NAME}__{parameter}{value:g}-r{repeat + 1}"
-        result = run(task_values, binary_arg, MANUAL_FOLDER, name,
-                     build, dry_run)
-        if result != 0:
-            return result
+    if not parameters:
+        raise ValueError("MANUAL_SWEEP must contain at least one swept parameter")
+
+    # Validate the Cartesian parameter grid.
+    for parameter, sweep_values in parameters.items():
+        if parameter not in NUMERIC_FLAGS:
+            raise ValueError(f"Invalid sweep parameter: {parameter}")
+        if not isinstance(sweep_values, (list, tuple)) or not sweep_values:
+            raise ValueError(
+                f"MANUAL_SWEEP['parameters']['{parameter}'] must be a non-empty list"
+            )
+
+    # Initial-condition scenarios are paired dictionaries. In particular,
+    # p1 and p01 are kept together rather than crossed independently.
+    initial_condition_flags = {"p1", "p00", "p01", "p11"}
+    if not isinstance(initial_conditions, (list, tuple)) or not initial_conditions:
+        raise ValueError("MANUAL_SWEEP['initial_conditions'] must be a non-empty list")
+
+    for index, scenario in enumerate(initial_conditions):
+        if not isinstance(scenario, dict):
+            raise ValueError(f"Initial-condition scenario {index} must be a dictionary")
+        invalid_keys = set(scenario) - initial_condition_flags
+        if invalid_keys:
+            raise ValueError(
+                f"Invalid initial-condition key(s) in scenario {index}: "
+                f"{', '.join(sorted(invalid_keys))}"
+            )
+        for key, probability in scenario.items():
+            if not isinstance(probability, (int, float)) or not 0.0 <= probability <= 1.0:
+                raise ValueError(
+                    f"Initial-condition value {key} in scenario {index} "
+                    "must be a number between 0 and 1"
+                )
+
+    parameter_names = list(parameters)
+    parameter_values = list(parameters.values())
+    combinations = itertools.product(*parameter_values)
+
+    run_index = 0
+    total_runs = (
+        len(initial_conditions)
+        * repeats
+        * math.prod(len(sweep_values) for sweep_values in parameter_values)
+    )
+    print(
+        f"Manual sweep: {len(parameter_values)} parameter(s), "
+        f"{total_runs} simulations "
+        f"({repeats} repeats × {len(initial_conditions)} initial-condition scenario(s) "
+        f"per grid point)."
+    )
+
+    for combination in combinations:
+        combination_values = dict(zip(parameter_names, combination))
+
+        for scenario in initial_conditions:
+            for repeat in range(repeats):
+                task_values = dict(values)
+                task_values.update(combination_values)
+                task_values.update(scenario)
+
+                # One deterministic, unique seed for every simulation,
+                # including different initial-condition scenarios.
+                task_values["seed"] = next_seed(values["seed"], run_index)
+
+                # The filename records the swept parameters and IC scenario.
+                name = simulation_name(task_values, repeat)
+
+                result = run(
+                    task_values,
+                    binary_arg,
+                    MANUAL_FOLDER,
+                    name,
+                    build,
+                    dry_run,
+                )
+                if result != 0:
+                    return result
+
+                run_index += 1
+
     return 0
 
 
