@@ -123,20 +123,39 @@ QUICK_CONFIG = SuiteConfig(
     t5_dt=0.04,
 )
 
-
 def t2_scenarios(quick: bool) -> list[tuple[str, Parameters, float]]:
-    """Declarative scenarios covering S3 (forward & fast), S2 (bistable), and S4 (Hopf)."""
-    t_s3_mod = 0.6 if quick else 25.0
-    t_s3_fast = 0.6 if quick else 15.0
-    t_s2_bis = 0.6 if quick else 40.0
-    t_s4_hopf = 0.6 if quick else 40.0
+    """Declarative scenarios matching the exact Rust Gillespie parameter tuples."""
     return [
-        ("T2a_S3_moderate", make_params("S3", beta=4.0, p1=0.10), t_s3_mod),
-        ("T2b_S3_fast_infection", make_params("S3", beta=22.0, rho=10.0, p1=0.10), t_s3_fast),
-        ("T2c_S2_bistable_low", make_params("S2", beta=3.2, p1=0.05, p00=0.35, p01=0.15, p11=0.40), t_s2_bis),
-        ("T2c_S2_bistable_high", make_params("S2", beta=3.2, p1=0.50, p00=0.35, p01=0.15, p11=0.40), t_s2_bis),
-        ("T2d_S4_hopf_low", make_params("S4", beta=20.0, p1=0.05, p00=0.20, p01=0.05, p11=0.07), t_s4_hopf),
-        ("T2d_S4_hopf_high", make_params("S4", beta=20.0, p1=0.50, p00=0.20, p01=0.05, p11=0.07), t_s4_hopf),
+        (
+            "T2a_S3_supercritical_beta2.5",
+            make_params("S3", beta=2.5, p1=0.05, p00=0.50, p01=0.50, p11=0.50),
+            0.6 if quick else 100.0,
+        ),
+        (
+            "T2b_S3_fast_infection",
+            make_params("S3", beta=22.0, rho=10.0, p1=0.10, p00=0.50, p01=0.50, p11=0.50),
+            0.6 if quick else 15.0,
+        ),
+        (
+            "T2c_S2_bistable_low",
+            make_params("S2", beta=3.0, p1=0.05, p00=0.12, p01=0.50, p11=0.50),
+            0.6 if quick else 200.0,
+        ),
+        (
+            "T2c_S2_bistable_high",
+            make_params("S2", beta=3.0, p1=0.50, p00=0.50, p01=0.50, p11=0.50),
+            0.6 if quick else 200.0,
+        ),
+        (
+            "T2d_S4_oscillatory_beta20",
+            make_params("S4", beta=20.0, p1=0.09, p00=0.20, p01=0.05, p11=0.07),
+            0.6 if quick else 200.0,
+        ),
+        (
+            "T2d_S4_damped_beta25",
+            make_params("S4", beta=25.0, p1=0.11, p00=0.15, p01=0.05, p11=0.06),
+            0.6 if quick else 200.0,
+        ),
     ]
 
 
@@ -398,6 +417,8 @@ def align_trajectories(
         values_on_grid[inside] = np.interp(
             np.clip(grid[inside], sample_times[0], sample_times[-1]), sample_times, sample_values
         )
+        if sample_values[-1] <= 1e-12:
+            values_on_grid[grid > sample_times[-1] + 1e-9] = 0.0
         aligned.append(values_on_grid)
     return np.asarray(aligned, dtype=float)
 
@@ -653,7 +674,6 @@ def test_t2(
     figure.tight_layout()
     save_figure(figure, "T2_closure_bias.png")
 
-
 def test_t3(
     args: argparse.Namespace, cfg: SuiteConfig, device: str, rng: np.random.Generator, rust: Sequence[Path]
 ) -> None:
@@ -708,6 +728,146 @@ def test_t3(
                         "reference_M": reference_size,
                     }
                 )
+
+    def bootstrap_sup_mean(curves: np.ndarray) -> tuple[float, np.ndarray]:
+        finite_curves = curves[np.isfinite(curves).all(axis=1)]
+        if finite_curves.size == 0:
+            return float("nan"), np.full(1000, np.nan)
+
+        def sup_mean(sampled: np.ndarray) -> float:
+            return float(np.nanmax(np.nanmean(sampled, axis=0)))
+
+        point = sup_mean(finite_curves)
+        if len(finite_curves) == 1:
+            return point, np.full(1000, point)
+        draws = np.empty(1000)
+        for index in range(len(draws)):
+            draws[index] = sup_mean(rng.choice(finite_curves, size=len(finite_curves), replace=True))
+        return point, draws
+
+    point_errors, bootstrap_errors = [], []
+    for curves in errors_by_size:
+        point, draws = bootstrap_sup_mean(curves)
+        point_errors.append(point)
+        bootstrap_errors.append(draws)
+    log_x = np.log(np.asarray(sizes, dtype=float))
+    log_y = np.log(np.asarray(point_errors))
+    log_se = np.asarray(
+        [
+            np.std(np.log(np.maximum(draws, 1e-15)), ddof=1) if len(draws) > 1 else 1.0
+            for draws in bootstrap_errors
+        ]
+    )
+    weights = 1.0 / np.maximum(log_se, 1e-6) ** 2
+    design = np.column_stack((np.ones_like(log_x), log_x))
+
+    def fit_slope(values: np.ndarray) -> float:
+        coefficients = np.linalg.solve(
+            design.T @ (weights[:, None] * design), design.T @ (weights * np.log(values))
+        )
+        return float(coefficients[1])
+
+    slope = fit_slope(np.asarray(point_errors))
+    bootstrap_slopes = []
+    for _ in range(1000):
+        sampled_errors = np.asarray([draws[rng.integers(len(draws))] for draws in bootstrap_errors])
+        if np.all(np.isfinite(sampled_errors)) and np.all(sampled_errors > 0):
+            bootstrap_slopes.append(fit_slope(sampled_errors))
+    slope_low, slope_high = np.quantile(bootstrap_slopes, [0.025, 0.975])
+    summary_rows = []
+    error_intervals = []
+    for M, point, draws in zip(sizes, point_errors, bootstrap_errors):
+        low, high = np.quantile(draws[np.isfinite(draws)], [0.025, 0.975])
+        error_intervals.append((float(low), float(high)))
+        summary_rows.append(
+            {
+                "M": M,
+                "sup_mean_abs_q_error": point,
+                "ci95_low": low,
+                "ci95_high": high,
+                "slope": slope,
+                "slope_ci95_low": slope_low,
+                "slope_ci95_high": slope_high,
+                "reference_M": reference_size,
+            }
+        )
+
+    rust_paths_by_n: dict[int, list[dict[str, np.ndarray]]] = {}
+    for path in rust:
+        metadata = parse_rust_parameters(path)
+        if not metadata_matches(metadata, params) or is_densities_only(metadata):
+            continue
+        try:
+            n = int(float(metadata["n"]))
+        except (KeyError, ValueError):
+            continue
+        _, columns = read_rust_csv(path)
+        col = columns.get("q", columns.get("col1"))
+        if col is None or len(col) < 2:
+            continue
+        rust_paths_by_n.setdefault(n, []).append({"time": columns["time"], "q": col})
+
+    rust_summary = []
+    for n, paths in sorted(rust_paths_by_n.items()):
+        q_mat = align_trajectories(paths, grid, "q")
+        valid_curves = q_mat[np.isfinite(q_mat).all(axis=1)]
+        if valid_curves.size == 0:
+            continue
+        point, draws = bootstrap_sup_mean(np.abs(valid_curves - reference[None, :]))
+        low, high = np.quantile(draws[np.isfinite(draws)], [0.025, 0.975])
+        rust_summary.append((n, point, float(low), float(high), len(valid_curves)))
+
+    for n, mean, low, high, rust_repeats in rust_summary:
+        summary_rows.append(
+            {
+                "M": n,
+                "sup_mean_abs_q_error": mean,
+                "ci95_low": low,
+                "ci95_high": high,
+                "slope": slope,
+                "slope_ci95_low": slope_low,
+                "slope_ci95_high": slope_high,
+                "reference_M": reference_size,
+                "series": "(F) Rust Gillespie",
+                "replicates": rust_repeats,
+            }
+        )
+    write_rows(RESULTS / "T3_propagation_of_chaos_replicates.csv", rows)
+    write_rows(RESULTS / "T3_propagation_of_chaos_summary.csv", summary_rows)
+    figure, axis = plt.subplots(figsize=(6.5, 5))
+    means = point_errors
+    errors = [
+        [mean - interval[0] for mean, interval in zip(means, error_intervals)],
+        [interval[1] - mean for mean, interval in zip(means, error_intervals)],
+    ]
+    axis.errorbar(sizes, means, yerr=errors, fmt="o", capsize=3, label="Annealed-edge particles")
+    xfit = np.geomspace(min(sizes), max(sizes), 100)
+    intercept = float(np.average(log_y - slope * log_x, weights=weights))
+    yfit = np.exp(intercept) * xfit**slope
+    axis.loglog(xfit, yfit, "--", label=f"WLS slope {slope:.2f} [{slope_low:.2f}, {slope_high:.2f}]")
+    if rust_summary:
+        axis.errorbar(
+            [row[0] for row in rust_summary],
+            [row[1] for row in rust_summary],
+            yerr=[
+                [row[1] - row[2] for row in rust_summary],
+                [row[3] - row[1] for row in rust_summary],
+            ],
+            fmt="s",
+            capsize=3,
+            label="Rust Gillespie",
+        )
+    axis.set(
+        xlabel="particle count, M",
+        ylabel=r"$\sup_{t\leq T}\mathbb{E}|q_M(t)-q_{\mathrm{ref}}(t)|$",
+        title=f"Propagation of chaos ({cfg.t3_system})",
+    )
+    axis.grid(True, which="both", alpha=0.25)
+    axis.legend(frameon=False)
+    save_figure(figure, "T3_propagation_of_chaos.png")
+    print(f"T3 weighted log-log slope: {slope:.3f} [{slope_low:.3f}, {slope_high:.3f}]")
+
+    
 
     def bootstrap_sup_mean(curves: np.ndarray) -> tuple[float, np.ndarray]:
         finite_curves = curves[np.isfinite(curves).all(axis=1)]
