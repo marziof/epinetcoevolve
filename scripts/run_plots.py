@@ -46,7 +46,7 @@ PLOT_PARAMETER_RANGE = (0, 20)
 PLOT_GROUP_BY = "p1"#"p1"
 #PLOT_P1_VALUES = [100, 500, 1000, 2000, 4000] #[0.05, 0.95]  # These filenames show p1=0.05
 PLOT_P1_VALUES = [0.5]  # None for all p1 values
-PLOT_N_VALUES = [3500]
+PLOT_N_VALUES = [5000]
 #PLOT_N_VALUES = [100, 500, 1000, 2000, 4000]  # None for all n
 PLOT_FINAL_WINDOW = 1.0
 PLOT_SHOW = False

@@ -7,6 +7,7 @@ directory. It does not require pandas or matplotlib.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import itertools
 import math
 import os
@@ -53,125 +54,57 @@ BOOL_FLAGS = ("dump_adj", "stop_at_polarisation", "densities_only")
 # Edit this block for repeatable experiments, then run:
 #     python scripts/menu.py --manual
 # Available modes: "single", "closure", and "sweep".
-MANUAL_MODE = "sweep" #"sweep"
-# MANUAL_VALUES: dict[str, Any] = {
-#     **DEFAULTS,
-#     "n": 500,
-#     "eta": 1.0,
-#     "rho": 2.0,
-#     "t_max": 5.0,
-#     "seed": "42",
-# }
+MANUAL_MODE = "sweep"
 
 MANUAL_VALUES: dict[str, Any] = {
     **DEFAULTS,
-    "n": 1000,
-    "rho": 0.63,
+    "n": 4000,
+    "rho": 1.0,
     "eta": 1.0,
-    "beta": 16.0,
+    "beta": 1.0,
     "gamma": 1.0,
-    "sd0": 0.003,
-    "sd1": 4.176,
-    "sc0": 0.056,
-    "sc1": 0.013,
+    "sd0": 0.1424,
+    "sd1": 0.0291,
+    "sc0": 0.0056,
+    "sc1": 0.0412,
     "p1": 0.5,
     "p00": 0.5,
     "p01": 0.5,
     "p11": 0.5,
     "sample_delta": 0.05,
-    "t_max": 200.0,
+    "t_max": 300.0,
     "burn_in": 2.0,
     "diagnostic_fraction": 1.0,
     "seed": "42",
 }
 
-#S4
-    # "sd0": 0.003,
-    # "sd1": 4.176,
-    # "sc0": 0.056,
-    # "sc1": 0.013,
-
-#S3
-    #   "sd0": 0.0,
-    #     "sd1": 1.0,
-    #     "sc0": 1.0,
-    #     "sc1": 0.0,
-
-#S1
-    #   "sd0": 0.05,
-    #     "sd1": 0.95,
-    #     "sc0": 0.95,
-    #     "sc1": 0.05,
-
-# S2
-    # "sd0": 1.424,
-    # "sd1": 0.291,
-    # "sc0": 0.056,
-    # "sc1": 0.412,
-
-name = "S4_n"#"S3_n"#"S3_IC" #"S3_n_sweep"
-#S1 = slice 1
+system = "S2"
+name = "boundary"
 
 mode_string = f"{MANUAL_MODE}"
 if MANUAL_MODE == "closure":
     mode_string += f"_diag_frac{MANUAL_VALUES['diagnostic_fraction']}"
 
-
 MANUAL_REPEATS = 5
+MANUAL_JOBS = os.cpu_count() or 4
 s_string = f"sd0{MANUAL_VALUES['sd0']}_d1{MANUAL_VALUES['sd1']}_c0{MANUAL_VALUES['sc0']}_c1{MANUAL_VALUES['sc1']}"
-MANUAL_FOLDER = f"S4/{name}_{mode_string}_T{MANUAL_VALUES['t_max']}-runs_rho{MANUAL_VALUES['rho']}"#f"{name}_{mode_string}_n{MANUAL_VALUES['n']}_T{MANUAL_VALUES['t_max']}-runs_rho{MANUAL_VALUES['rho']}"
+MANUAL_FOLDER = f"{system}/{name}_{mode_string}_T{MANUAL_VALUES['t_max']}-runs_rho{MANUAL_VALUES['rho']}"
 MANUAL_NAME = f"params_n{MANUAL_VALUES['n']}_beta{MANUAL_VALUES['beta']}_rho{MANUAL_VALUES['rho']}_{s_string}_p1{MANUAL_VALUES['p1']}_p01{MANUAL_VALUES['p01']}_nsim{MANUAL_REPEATS}"
-# MANUAL_SWEEP = {
-#     "parameter": "n",
-#     "values": [1200, 1500, 2500]#[0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0, 13.0, 14.0, 15.0, 16.0]#[0.0, 0.5, 1.0, 1.5] #[500, 1000, 2000, 3000],#[1.12, 1.38],
-# }
+
 MANUAL_SWEEP = {
-    # Cartesian grid: every beta value is paired with every sd0 value.
-    # Fill these lists with the grid you want to run.
     "parameters": {
-       # "beta": list(range(1, 10)),
-        "n": [5000],
+        # 4 points straddling the analytical Xi = 0 boundary (sc0* ≈ 0.0496)
+        "sc0": [0.020, 0.040, 0.055, 0.080],
+        # Covers the bistable windows around beta_c ∈ [1.32, 2.46]
+        "beta": [1.30, 1.45, 1.60, 1.75, 1.83, 1.95, 2.15, 2.40],
     },
-    # Paired initial-condition scenarios (not a Cartesian product of p1 and p01).
-    # p00 and p11 remain at their MANUAL_VALUES.
-    # "initial_conditions": [
-    #     {"p1": 0.1, "p01": 0.1},  # low initial infection
-    #     {"p1": 0.9, "p01": 0.9},  # high initial infection
-    # ],
+    # Paired IC test: low-start vs high-start (with high p00 to stay above p00* separatrix)
+    "initial_conditions": [
+        {"p1": 0.03, "p00": 0.2, "p01": 0.1, "p11": 0.2},  # converges to DFE if beta < beta_c
+        {"p1": 0.65, "p00": 0.7, "p01": 0.3, "p11": 0.6},  # converges to endemic if beta > beta_sn
+    ],
 }
-#[2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.75]
-#slice1
-    # "sd0": 0.05,
-    # "sd1": 0.95,
-    # "sc0": 0.95,
-    # "sc1": 0.05,
-# slice2: all 0.5
-# slice3
-    # "sd0": 0.0,
-    # "sd1": 1.0,
-    # "sc0": 1.0,
-    # "sc1": 0.0,
-# slice 4
-    # "sd0": 0.0,
-    # "sd1": 1.0,
-    # "sc0": 0.5,
-    # "sc1": 0.0,
-# slice 5
-    # "sd0": 0.05,
-    # "sd1": 1.0,
-    # "sc0": 0.7,
-    # "sc1": 0.1,
-# slice 6
-    # "sd0": 0.291,
-    # "sd1": 1.424,
-    # "sc0": 0.056,
-    # "sc1": 0.412,
-# slice 7
-    # "sd0": 1.424,
-    # "sd1": 0.291,
-    # "sc0": 0.056,
-    # "sc1": 0.412,
-#s_c0 = 0.056, s_c1 = 0.412, s_d0 = 1.424, s_d1 = 0.291
+
 
 def find_binary(requested: str | None, build: bool) -> Path:
     candidates = [
@@ -209,25 +142,26 @@ def simulation_name(values: dict[str, Any], repeat: int) -> str:
         "p1", "p00", "p01", "p11",
         "t_max", "sample_delta",
     )
-
     parameters = "_".join(
         f"{key}{values[key]:g}" if isinstance(values[key], (int, float))
         else f"{key}{values[key]}"
         for key in keys
     )
-
     return f"{parameters}_r{repeat + 1}"
 
-def output_path(folder: str, name: str | None) -> Path:
+
+def output_path(folder: str, name: str | None, reserved: set[Path] | None = None) -> Path:
     directory = output_directory(folder)
     stem = name or f"simulation-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
     if not stem.endswith(".csv"):
         stem += ".csv"
     path = directory / stem
     counter = 1
-    while path.exists():
+    while path.exists() or (reserved is not None and path in reserved):
         path = directory / f"{Path(stem).stem}-{counter:04d}.csv"
         counter += 1
+    if reserved is not None:
+        reserved.add(path)
     return path
 
 
@@ -242,6 +176,13 @@ def build_command(binary: Path, values: dict[str, Any], csv_path: Path) -> list[
     return command
 
 
+def _execute_command(command: list[str], csv_path: Path) -> int:
+    environment = os.environ.copy()
+    environment.setdefault("NO_COLOR", "1")
+    completed = subprocess.run(command, cwd=PROJECT_ROOT, env=environment)
+    return completed.returncode
+
+
 def run(values: dict[str, Any], binary_arg: str | None, folder: str,
         name: str | None, build: bool, dry_run: bool) -> int:
     binary = find_binary(binary_arg, build)
@@ -251,15 +192,53 @@ def run(values: dict[str, Any], binary_arg: str | None, folder: str,
     print("  " + shlex.join(command))
     if dry_run:
         return 0
-    environment = os.environ.copy()
-    environment.setdefault("NO_COLOR", "1")
-    completed = subprocess.run(command, cwd=PROJECT_ROOT, env=environment)
-    if completed.returncode == 0:
+    rc = _execute_command(command, csv_path)
+    if rc == 0:
         print(f"Output: {csv_path}")
-    return completed.returncode
+    return rc
 
 
-def run_manual(binary_arg: str | None, build: bool, dry_run: bool) -> int:
+def run_batch(tasks: list[tuple[dict[str, Any], str]], binary_arg: str | None,
+              folder: str, build: bool, dry_run: bool, jobs: int) -> int:
+    """Resolve binary and paths upfront, then run tasks concurrently."""
+    binary = find_binary(binary_arg, build)
+    reserved: set[Path] = set()
+    prepared: list[tuple[list[str], Path]] = []
+
+    for task_values, sim_name in tasks:
+        csv_path = output_path(folder, sim_name, reserved=reserved)
+        command = build_command(binary, task_values, csv_path)
+        prepared.append((command, csv_path))
+
+    if dry_run:
+        for command, _ in prepared:
+            print("  " + shlex.join(command))
+        return 0
+
+    total = len(prepared)
+    workers = max(1, min(jobs, total))
+    print(f"Running {total} simulations across {workers} worker(s)...")
+
+    completed_count = 0
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        future_to_path = {
+            executor.submit(_execute_command, cmd, path): path
+            for cmd, path in prepared
+        }
+        for future in as_completed(future_to_path):
+            path = future_to_path[future]
+            rc = future.result()
+            completed_count += 1
+            if rc != 0:
+                print(f"[{completed_count}/{total}] FAILED (exit {rc}): {path.name}", file=sys.stderr)
+                executor.shutdown(wait=False, cancel_futures=True)
+                return rc
+            print(f"[{completed_count}/{total}] Done: {path.name}")
+
+    return 0
+
+
+def run_manual(binary_arg: str | None, build: bool, dry_run: bool, jobs: int) -> int:
     """Run the experiment selected in the editable MANUAL_* section."""
     if MANUAL_MODE not in {"single", "closure", "sweep"}:
         raise ValueError("MANUAL_MODE must be single, closure, or sweep")
@@ -270,21 +249,16 @@ def run_manual(binary_arg: str | None, build: bool, dry_run: bool) -> int:
     if repeats < 1:
         raise ValueError("MANUAL_REPEATS must be at least 1")
     if MANUAL_MODE == "closure":
-        # Full statistics contain drift_closed and drift_error. These are not
-        # written when densities_only is enabled.
         values["densities_only"] = False
+
+    tasks: list[tuple[dict[str, Any], str]] = []
 
     if MANUAL_MODE != "sweep":
         for repeat in range(repeats):
             task_values = dict(values)
             task_values["seed"] = next_seed(values["seed"], repeat)
-            #name = f"{MANUAL_NAME}-r{repeat + 1}" if repeats > 1 else MANUAL_NAME
-            name = simulation_name(task_values, repeat)
-            result = run(task_values, binary_arg, MANUAL_FOLDER, name,
-                         build, dry_run)
-            if result != 0:
-                return result
-        return 0
+            tasks.append((task_values, simulation_name(task_values, repeat)))
+        return run_batch(tasks, binary_arg, MANUAL_FOLDER, build, dry_run, jobs)
 
     parameters = MANUAL_SWEEP.get("parameters", {})
     initial_conditions = MANUAL_SWEEP.get("initial_conditions", [{}])
@@ -292,7 +266,6 @@ def run_manual(binary_arg: str | None, build: bool, dry_run: bool) -> int:
     if not parameters:
         raise ValueError("MANUAL_SWEEP must contain at least one swept parameter")
 
-    # Validate the Cartesian parameter grid.
     for parameter, sweep_values in parameters.items():
         if parameter not in NUMERIC_FLAGS:
             raise ValueError(f"Invalid sweep parameter: {parameter}")
@@ -301,8 +274,6 @@ def run_manual(binary_arg: str | None, build: bool, dry_run: bool) -> int:
                 f"MANUAL_SWEEP['parameters']['{parameter}'] must be a non-empty list"
             )
 
-    # Initial-condition scenarios are paired dictionaries. In particular,
-    # p1 and p01 are kept together rather than crossed independently.
     initial_condition_flags = {"p1", "p00", "p01", "p11"}
     if not isinstance(initial_conditions, (list, tuple)) or not initial_conditions:
         raise ValueError("MANUAL_SWEEP['initial_conditions'] must be a non-empty list")
@@ -342,34 +313,16 @@ def run_manual(binary_arg: str | None, build: bool, dry_run: bool) -> int:
 
     for combination in combinations:
         combination_values = dict(zip(parameter_names, combination))
-
         for scenario in initial_conditions:
             for repeat in range(repeats):
                 task_values = dict(values)
                 task_values.update(combination_values)
                 task_values.update(scenario)
-
-                # One deterministic, unique seed for every simulation,
-                # including different initial-condition scenarios.
                 task_values["seed"] = next_seed(values["seed"], run_index)
-
-                # The filename records the swept parameters and IC scenario.
-                name = simulation_name(task_values, repeat)
-
-                result = run(
-                    task_values,
-                    binary_arg,
-                    MANUAL_FOLDER,
-                    name,
-                    build,
-                    dry_run,
-                )
-                if result != 0:
-                    return result
-
+                tasks.append((task_values, simulation_name(task_values, repeat)))
                 run_index += 1
 
-    return 0
+    return run_batch(tasks, binary_arg, MANUAL_FOLDER, build, dry_run, jobs)
 
 
 def next_seed(seed: Any, offset: int) -> str:
@@ -410,7 +363,7 @@ def interactive(binary_arg: str | None, build: bool, dry_run: bool) -> int:
     converters = {"n": int, "seed": str}
     for key in DEFAULTS:
         values[key] = prompt(key, DEFAULTS[key], converters.get(key, float))
-    values["dump_adj"] = prompt("dump_adj (y/n)", "n") .lower() in {"y", "yes"}
+    values["dump_adj"] = prompt("dump_adj (y/n)", "n").lower() in {"y", "yes"}
     values["stop_at_polarisation"] = prompt("stop_at_polarisation (y/n)", "n").lower() in {"y", "yes"}
     values["densities_only"] = prompt("densities_only (y/n)", "n").lower() in {"y", "yes"}
     folder = prompt("output folder inside output/", "runs")
@@ -425,6 +378,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--binary", help="path to the compiled netcoevolve executable")
     result.add_argument("--build", action="store_true", help="build the release executable if needed")
     result.add_argument("--dry-run", action="store_true", help="print the command without running it")
+    result.add_argument("--jobs", type=int, default=MANUAL_JOBS, help="max concurrent simulations (default: CPU count)")
     result.add_argument("--folder", default="runs", help="subfolder below output/ (default: runs)")
     result.add_argument("--name", help="CSV filename (default: timestamped name)")
     for key in NUMERIC_FLAGS:
@@ -439,7 +393,7 @@ def main() -> int:
     args = parser().parse_args()
     if args.manual:
         try:
-            return run_manual(args.binary, args.build, args.dry_run)
+            return run_manual(args.binary, args.build, args.dry_run, args.jobs)
         except (FileNotFoundError, ValueError, subprocess.CalledProcessError) as error:
             print(f"Error: {error}", file=sys.stderr)
             return 2
