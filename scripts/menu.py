@@ -68,16 +68,16 @@ MANUAL_VALUES: dict[str, Any] = {
     "n": 1000,
     "rho": 0.63,
     "eta": 1.0,
-    "beta": 20.0,
+    "beta": 16.0,
     "gamma": 1.0,
     "sd0": 0.003,
     "sd1": 4.176,
     "sc0": 0.056,
     "sc1": 0.013,
-    "p1": 0.09,
-    "p00": 0.2,
-    "p01": 0.05,
-    "p11": 0.07,
+    "p1": 0.5,
+    "p00": 0.5,
+    "p01": 0.5,
+    "p11": 0.5,
     "sample_delta": 0.05,
     "t_max": 200.0,
     "burn_in": 2.0,
@@ -119,7 +119,7 @@ if MANUAL_MODE == "closure":
 
 MANUAL_REPEATS = 5
 s_string = f"sd0{MANUAL_VALUES['sd0']}_d1{MANUAL_VALUES['sd1']}_c0{MANUAL_VALUES['sc0']}_c1{MANUAL_VALUES['sc1']}"
-MANUAL_FOLDER = f"{name}_{mode_string}_T{MANUAL_VALUES['t_max']}-runs_rho{MANUAL_VALUES['rho']}"#f"{name}_{mode_string}_n{MANUAL_VALUES['n']}_T{MANUAL_VALUES['t_max']}-runs_rho{MANUAL_VALUES['rho']}"
+MANUAL_FOLDER = f"S4/{name}_{mode_string}_T{MANUAL_VALUES['t_max']}-runs_rho{MANUAL_VALUES['rho']}"#f"{name}_{mode_string}_n{MANUAL_VALUES['n']}_T{MANUAL_VALUES['t_max']}-runs_rho{MANUAL_VALUES['rho']}"
 MANUAL_NAME = f"params_n{MANUAL_VALUES['n']}_beta{MANUAL_VALUES['beta']}_rho{MANUAL_VALUES['rho']}_{s_string}_p1{MANUAL_VALUES['p1']}_p01{MANUAL_VALUES['p01']}_nsim{MANUAL_REPEATS}"
 # MANUAL_SWEEP = {
 #     "parameter": "n",
@@ -130,7 +130,7 @@ MANUAL_SWEEP = {
     # Fill these lists with the grid you want to run.
     "parameters": {
        # "beta": list(range(1, 10)),
-        "n": [1000, 2000, 3000],
+        "n": [5000],
     },
     # Paired initial-condition scenarios (not a Cartesian product of p1 and p01).
     # p00 and p11 remain at their MANUAL_VALUES.

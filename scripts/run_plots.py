@@ -35,18 +35,18 @@ OUTPUT_ROOT = PROJECT_ROOT / "output"
 # PLOT_P1_VALUES: list[float] | None = [0.05, 0.95] #[100, 500, 1000, 2000,5000]  # e.g. [0.05], [0.05, 0.95], or None for all
 
 PLOT_MODE = "multiple"
-PLOT_FOLDER = "S4_n_sweep_T200.0-runs_rho0.63" #"S3_explore_single_n5000_T200.0-runs_rho0.1" #"S3_grid__sweep_n2000_T200.0-runs_rho0.1"#"S3_explore_single_n5000_T200.0-runs_rho0.1"
+PLOT_FOLDER = "S4/S4_n_sweep_T200.0-runs_rho0.63" #"S3_explore_single_n5000_T200.0-runs_rho0.1" #"S3_grid__sweep_n2000_T200.0-runs_rho0.1"#"S3_explore_single_n5000_T200.0-runs_rho0.1"
 PLOT_PATTERN = "*.csv"
 PLOT_COMPONENT = "vertex"
 PLOT_PARAMETER = "beta" #"beta"
-PLOT_MULTIPLE_PARAMETER_VALUE = 25.0
+PLOT_MULTIPLE_PARAMETER_VALUE = 16.0
 PLOT_OUTPUT = f"plots/TEST_{PLOT_MODE}_{PLOT_FOLDER}_{PLOT_COMPONENT}_{PLOT_PARAMETER}_{PLOT_MULTIPLE_PARAMETER_VALUE}.png"
 
 PLOT_PARAMETER_RANGE = (0, 20)
 PLOT_GROUP_BY = "p1"#"p1"
 #PLOT_P1_VALUES = [100, 500, 1000, 2000, 4000] #[0.05, 0.95]  # These filenames show p1=0.05
-PLOT_P1_VALUES = [0.11]  # None for all p1 values
-PLOT_N_VALUES = [8000]
+PLOT_P1_VALUES = [0.5]  # None for all p1 values
+PLOT_N_VALUES = [3500]
 #PLOT_N_VALUES = [100, 500, 1000, 2000, 4000]  # None for all n
 PLOT_FINAL_WINDOW = 1.0
 PLOT_SHOW = False
