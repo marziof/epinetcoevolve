@@ -36,7 +36,7 @@ DEFAULTS: dict[str, Any] = {
     "p00": 0.5,
     "p01": 0.5,
     "p11": 0.5,
-    "sample_delta": 0.01,
+    "sample_delta": 0.5,
     "t_max": 1.0,
     "seed": "42",
     "diagnostic_fraction": 1.0,
@@ -58,7 +58,7 @@ MANUAL_MODE = "sweep"
 
 MANUAL_VALUES: dict[str, Any] = {
     **DEFAULTS,
-    "n": 4000,
+    "n": 3000,
     "rho": 1.0,
     "eta": 1.0,
     "beta": 1.0,
@@ -71,10 +71,11 @@ MANUAL_VALUES: dict[str, Any] = {
     "p00": 0.5,
     "p01": 0.5,
     "p11": 0.5,
-    "sample_delta": 0.05,
-    "t_max": 300.0,
+    "sample_delta": 0.5,
+    "t_max": 200.0,
     "burn_in": 2.0,
-    "diagnostic_fraction": 1.0,
+    "diagnostic_fraction": 0.25,
+    "densities_only": False,
     "seed": "42",
 }
 
@@ -200,15 +201,28 @@ def run(values: dict[str, Any], binary_arg: str | None, folder: str,
 
 def run_batch(tasks: list[tuple[dict[str, Any], str]], binary_arg: str | None,
               folder: str, build: bool, dry_run: bool, jobs: int) -> int:
-    """Resolve binary and paths upfront, then run tasks concurrently."""
+    """Resolve binary and paths upfront, skip existing CSVs, and run concurrently."""
     binary = find_binary(binary_arg, build)
+    directory = output_directory(folder)
     reserved: set[Path] = set()
     prepared: list[tuple[list[str], Path]] = []
+    skipped = 0
 
     for task_values, sim_name in tasks:
+        stem = sim_name if sim_name.endswith(".csv") else f"{sim_name}.csv"
+        existing = directory / stem
+        if existing.exists() and existing.stat().st_size > 0:
+            skipped += 1
+            continue
         csv_path = output_path(folder, sim_name, reserved=reserved)
         command = build_command(binary, task_values, csv_path)
         prepared.append((command, csv_path))
+
+    if skipped:
+        print(f"Skipping {skipped} already-completed simulation(s).")
+    if not prepared:
+        print("All simulations already completed.")
+        return 0
 
     if dry_run:
         for command, _ in prepared:
