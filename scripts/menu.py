@@ -59,50 +59,53 @@ MANUAL_MODE = "sweep"
 MANUAL_VALUES: dict[str, Any] = {
     **DEFAULTS,
     "n": 3000,
-    "rho": 1.0,
+    "rho": 0.63,
     "eta": 1.0,
-    "beta": 1.0,
+    "beta": 20.0,
     "gamma": 1.0,
-    "sd0": 0.1424,
-    "sd1": 0.0291,
-    "sc0": 0.0056,
-    "sc1": 0.0412,
-    "p1": 0.5,
-    "p00": 0.5,
-    "p01": 0.5,
-    "p11": 0.5,
-    "sample_delta": 0.5,
+    "sd0": 0.003,
+    "sd1": 4.176,
+    "sc0": 0.056,
+    "sc1": 0.013,
+    "p1": 0.10,
+    "p00": 0.80,
+    "p01": 0.02,
+    "p11": 0.10,
+    "sample_delta": 0.2,
     "t_max": 200.0,
     "burn_in": 2.0,
-    "diagnostic_fraction": 0.25,
-    "densities_only": False,
+    "diagnostic_fraction": 1.0,
+    "densities_only": True,  # faster & smaller CSVs for 1000 time steps
     "seed": "42",
 }
 
-system = "S2"
-name = "boundary"
+system = "S4"
+name = "hopf_bubble"
 
 mode_string = f"{MANUAL_MODE}"
 if MANUAL_MODE == "closure":
-    mode_string += f"_diag_frac{MANUAL_VALUES['diagnostic_fraction']}"
+  mode_string += f"_diag_frac{MANUAL_VALUES['diagnostic_fraction']}"
 
 MANUAL_REPEATS = 5
 MANUAL_JOBS = os.cpu_count() or 4
-s_string = f"sd0{MANUAL_VALUES['sd0']}_d1{MANUAL_VALUES['sd1']}_c0{MANUAL_VALUES['sc0']}_c1{MANUAL_VALUES['sc1']}"
-MANUAL_FOLDER = f"{system}/{name}_{mode_string}_T{MANUAL_VALUES['t_max']}-runs_rho{MANUAL_VALUES['rho']}"
-MANUAL_NAME = f"params_n{MANUAL_VALUES['n']}_beta{MANUAL_VALUES['beta']}_rho{MANUAL_VALUES['rho']}_{s_string}_p1{MANUAL_VALUES['p1']}_p01{MANUAL_VALUES['p01']}_nsim{MANUAL_REPEATS}"
+s_string = (
+    f"sd0{MANUAL_VALUES['sd0']}_d1{MANUAL_VALUES['sd1']}_c0{MANUAL_VALUES['sc0']}_c1{MANUAL_VALUES['sc1']}"
+)
+MANUAL_FOLDER = (
+    f"{system}/{name}_{mode_string}_T{MANUAL_VALUES['t_max']}-runs_rho{MANUAL_VALUES['rho']}"
+)
+MANUAL_NAME = (
+    f"params_n{MANUAL_VALUES['n']}_beta{MANUAL_VALUES['beta']}_rho{MANUAL_VALUES['rho']}_{s_string}_p1{MANUAL_VALUES['p1']}_p01{MANUAL_VALUES['p01']}_nsim{MANUAL_REPEATS}"
+)
 
 MANUAL_SWEEP = {
     "parameters": {
-        # 4 points straddling the analytical Xi = 0 boundary (sc0* ≈ 0.0496)
-        "sc0": [0.020, 0.040, 0.055, 0.080],
-        # Covers the bistable windows around beta_c ∈ [1.32, 2.46]
-        "beta": [1.30, 1.45, 1.60, 1.75, 1.83, 1.95, 2.15, 2.40],
+        # Spans below beta_H1 (~10.1), across the Hopf bubble, and above beta_H2 (~24.7)
+        "beta": [6.0, 8.5, 10.5, 12.5, 15.0, 17.5, 20.0, 22.5, 25.5, 28.0],
     },
-    # Paired IC test: low-start vs high-start (with high p00 to stay above p00* separatrix)
     "initial_conditions": [
-        {"p1": 0.03, "p00": 0.2, "p01": 0.1, "p11": 0.2},  # converges to DFE if beta < beta_c
-        {"p1": 0.65, "p00": 0.7, "p01": 0.3, "p11": 0.6},  # converges to endemic if beta > beta_sn
+        # Started near the unstable endemic focus (q* ~ 0.04-0.12) and baseline p_c* = 0.056/0.069 ≈ 0.812
+        {"p1": 0.10, "p00": 0.80, "p01": 0.02, "p11": 0.10},
     ],
 }
 
