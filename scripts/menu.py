@@ -58,7 +58,7 @@ MANUAL_MODE = "sweep"
 
 MANUAL_VALUES: dict[str, Any] = {
     **DEFAULTS,
-    "n": 3000,
+    "n": 5000,
     "rho": 0.63,
     "eta": 1.0,
     "beta": 20.0,
@@ -67,20 +67,20 @@ MANUAL_VALUES: dict[str, Any] = {
     "sd1": 4.176,
     "sc0": 0.056,
     "sc1": 0.013,
-    "p1": 0.10,
-    "p00": 0.80,
-    "p01": 0.02,
-    "p11": 0.10,
+    "p1": 0.08,
+    "p00": 0.45,
+    "p01": 0.01,
+    "p11": 0.01,
     "sample_delta": 0.2,
     "t_max": 200.0,
     "burn_in": 2.0,
     "diagnostic_fraction": 1.0,
-    "densities_only": True,  # faster & smaller CSVs for 1000 time steps
+    "densities_only": True,
     "seed": "42",
 }
 
 system = "S4"
-name = "hopf_bubble"
+name = "hopf_upper_n5000"
 
 mode_string = f"{MANUAL_MODE}"
 if MANUAL_MODE == "closure":
@@ -100,12 +100,11 @@ MANUAL_NAME = (
 
 MANUAL_SWEEP = {
     "parameters": {
-        # Spans below beta_H1 (~10.1), across the Hopf bubble, and above beta_H2 (~24.7)
-        "beta": [6.0, 8.5, 10.5, 12.5, 15.0, 17.5, 20.0, 22.5, 25.5, 28.0],
+        # Focuses on the survivable limit-cycle region (q_min >= 0.023) + upper Hopf boundary (24.7)
+        "beta": [17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.5, 26.0, 28.0],
     },
     "initial_conditions": [
-        # Started near the unstable endemic focus (q* ~ 0.04-0.12) and baseline p_c* = 0.056/0.069 ≈ 0.812
-        {"p1": 0.10, "p00": 0.80, "p01": 0.02, "p11": 0.10},
+        {"p1": 0.08, "p00": 0.45, "p01": 0.01, "p11": 0.01},
     ],
 }
 
