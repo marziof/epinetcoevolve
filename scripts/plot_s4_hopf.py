@@ -14,8 +14,10 @@ SC = XC0 + XC1
 SD = XD0 + XD1
 P_BASE = XC0 / SC
 
+SOFT_INIT = [0.08, 0.008, 0.25, 0.005]
+
 DATA_DIR = "output/S4"
-TARGET_N = 5000  # set to None to include all n, or 5000 / 3000 to isolate one run
+TARGET_N = 8000  # set to None to include all n, or 5000 / 3000 to isolate one run
 OUT_DIR = "output/S4/figures"
 os.makedirs(OUT_DIR, exist_ok=True)
 
@@ -55,7 +57,13 @@ def ode_jacobian(q, beta):
 
 def closure_f(q):
   a0 = SC * (SC + 2.0) * (P_BASE + XD0)
-  a1 = 4.0 * XD0 - SC * P_BASE - 2.0 * (SC**2) * XD0 - 4.0 * SC * P_BASE - 2.0 * SC * XD0
+  a1 = (
+      4.0 * XD0
+      - SC * P_BASE
+      - 2.0 * (SC**2) * XD0
+      - 4.0 * SC * P_BASE
+      - 2.0 * SC * XD0
+  )
   a2 = (SC**2) * XD0 + 4.0 * SC * P_BASE - 4.0 * XD0
   U = (1.0 - q) * (a0 + a1 * q + a2 * (q**2))
   v0 = -SC * (SC + 2.0) * (1.0 + SD)
@@ -67,7 +75,7 @@ def closure_f(q):
 
 def integrate_ode_envelope(beta, y_init=None, t_end=350.0, dt=0.05):
   if y_init is None:
-    y_init = [0.08, 0.01, 0.45, 0.01]
+    y_init = SOFT_INIT
   t_eval = np.arange(0.0, t_end + dt, dt)
   sol = solve_ivp(
       ode_rhs,
@@ -126,8 +134,8 @@ for path in csv_paths:
         "beta": beta,
         "rep": rep,
         "survived": False,
-        "q_low": np.nan,
-        "q_high": np.nan,
+        "q_low": 0.0,
+        "q_high": 0.0,
         "period": np.nan,
     })
     continue
@@ -145,8 +153,9 @@ for path in csv_paths:
     q_low = float(np.mean(q_smooth[trs]))
     period = float(np.mean(np.diff(t_tail[: len(q_smooth)][pks])))
   else:
-    q_high = float(np.percentile(q_smooth, 95))
-    q_low = float(np.percentile(q_smooth, 5))
+    q_mean = float(np.mean(q_smooth))
+    q_high = q_mean
+    q_low = q_mean
     period = np.nan
 
   records.append({
@@ -159,70 +168,202 @@ for path in csv_paths:
   })
 
 res = pd.DataFrame(records)
-surv = res[res["survived"]]
 n_label = f"n={TARGET_N}" if TARGET_N else "all n"
 
-q_grid = np.linspace(1e-4, 0.20, 4000)
-beta_curve = closure_f(q_grid)
-stable_mask = np.array(
-    [np.max(np.real(np.linalg.eigvals(ode_jacobian(q, b)[0]))) < 0.0 for q, b in zip(q_grid, beta_curve)]
-)
+# Majority-survival rule: filter to survivors only if > 50% (e.g. >= 3/5) survive;
+# otherwise keep all runs (including 0.0 for extinct runs) at that beta.
+grp_rows = []
+period_rows = []
+tot_counts = []
 
-ode_betas = np.linspace(10.2, 24.6, 32)
+for b_val, sub in res.groupby("beta", sort=True):
+  k_s = int(sub["survived"].sum())
+  n_t = int(len(sub))
+  tot_counts.append({"beta": b_val, "sum": k_s, "count": n_t})
+
+  use_sub = sub[sub["survived"]] if (k_s > 0.5 * n_t) else sub
+  grp_rows.append({
+      "beta": b_val,
+      "high_m": float(use_sub["q_high"].mean()),
+      "high_s": float(use_sub["q_high"].std(ddof=1)) if len(use_sub) > 1 else 0.0,
+      "low_m": float(use_sub["q_low"].mean()),
+      "low_s": float(use_sub["q_low"].std(ddof=1)) if len(use_sub) > 1 else 0.0,
+      "majority_surv": k_s > 0.5 * n_t,
+  })
+
+  p_sub = use_sub.dropna(subset=["period"])
+  if not p_sub.empty:
+    period_rows.append({
+        "beta": b_val,
+        "mean": float(p_sub["period"].mean()),
+        "std": float(p_sub["period"].std(ddof=1)) if len(p_sub) > 1 else 0.0,
+    })
+
+tot_df = pd.DataFrame(tot_counts)
+grp = pd.DataFrame(grp_rows)
+p_grp = pd.DataFrame(period_rows)
+
+q_grid = np.linspace(1e-4, 0.25, 5000)
+beta_curve = closure_f(q_grid)
+stable_mask = np.array([
+    np.max(np.real(np.linalg.eigvals(ode_jacobian(q, b)[0]))) < 0.0
+    for q, b in zip(q_grid, beta_curve)
+])
+
+ode_betas = np.linspace(6.8, 36.0, 90)
 ode_mins, ode_maxs, ode_periods = [], [], []
 for b in ode_betas:
   _, qmin, qmax, per = integrate_ode_envelope(b)
-  ode_mins.append(qmin)
-  ode_maxs.append(qmax)
-  ode_periods.append(per)
+  if qmax - qmin > 1e-3:
+    ode_mins.append(qmin)
+    ode_maxs.append(qmax)
+    ode_periods.append(per)
+  else:
+    ode_mins.append(np.nan)
+    ode_maxs.append(np.nan)
+    ode_periods.append(np.nan)
+
+ode_mins = np.array(ode_mins)
+ode_maxs = np.array(ode_maxs)
+ode_periods = np.array(ode_periods)
+osc_betas = ode_betas[~np.isnan(ode_maxs)]
 
 fig, (ax1, ax2) = plt.subplots(
-    2, 1, figsize=(8.2, 7.6), sharex=True, gridspec_kw={"height_ratios": [2.2, 1.0]}
+    2, 1, figsize=(8.4, 7.6), sharex=True, gridspec_kw={"height_ratios": [2.2, 1.0]}
 )
 
-valid = (beta_curve >= 4.47) & (beta_curve <= 30.0)
-ax1.plot(beta_curve[valid & stable_mask], q_grid[valid & stable_mask], "tab:blue", lw=2.0, label="4D closure stable endemic")
-ax1.plot(beta_curve[valid & ~stable_mask], q_grid[valid & ~stable_mask], "tab:green", ls=":", lw=2.0, label="4D closure unstable focus")
+valid = (beta_curve >= 4.47) & (beta_curve <= 38.0)
+ax1.plot(
+    beta_curve[valid & stable_mask],
+    q_grid[valid & stable_mask],
+    "tab:blue",
+    lw=2.0,
+    label="4D closure stable endemic",
+)
+ax1.plot(
+    beta_curve[valid & ~stable_mask],
+    q_grid[valid & ~stable_mask],
+    "tab:green",
+    ls=":",
+    lw=2.0,
+    label="4D closure unstable focus",
+)
 ax1.plot(ode_betas, ode_maxs, "k--", lw=1.4, label="4D ODE limit-cycle envelope")
 ax1.plot(ode_betas, ode_mins, "k--", lw=1.4)
-ax1.axvspan(10.1, 24.7, color="tab:green", alpha=0.10, label="4D closure Hopf window")
+
+if len(osc_betas) > 0:
+  win_lo, win_hi = 6.72, float(osc_betas.max())
+  ax1.axvspan(
+      win_lo,
+      win_hi,
+      color="tab:green",
+      alpha=0.10,
+      label="4D ODE oscillatory regime",
+  )
+  ax2.axvspan(win_lo, win_hi, color="tab:green", alpha=0.10)
+
 ax1.axhspan(0.0, 0.025, color="tab:gray", alpha=0.10, label="Finite-$n$ trough extinction zone")
 
-tot_counts = res.groupby("beta")["survived"].agg(["sum", "count"]).reset_index()
-grp = (
-    surv.groupby("beta")
-    .agg(
-        high_m=("q_high", "mean"),
-        high_s=("q_high", "std"),
-        low_m=("q_low", "mean"),
-        low_s=("q_low", "std"),
-    )
-    .reset_index()
-)
-
 if not grp.empty:
-  ax1.errorbar(grp["beta"], grp["high_m"], yerr=grp["high_s"].fillna(0), fmt="o", color="tab:red", markersize=6, capsize=3, lw=1.3, zorder=5, label=f"Gillespie ({n_label}) cycle max / min")
-  ax1.errorbar(grp["beta"], grp["low_m"], yerr=grp["low_s"].fillna(0), fmt="o", color="tab:red", markersize=6, capsize=3, lw=1.3, zorder=5)
+  maj = grp[grp["majority_surv"]]
+  min_s = grp[~grp["majority_surv"]]
+  if not maj.empty:
+    ax1.errorbar(
+        maj["beta"],
+        maj["high_m"],
+        yerr=maj["high_s"].fillna(0),
+        fmt="o",
+        color="tab:red",
+        markersize=6,
+        capsize=3,
+        lw=1.3,
+        zorder=5,
+        label=f"Gillespie ({n_label}, $\\geq 3/5$ surv.)",
+    )
+    ax1.errorbar(
+        maj["beta"],
+        maj["low_m"],
+        yerr=maj["low_s"].fillna(0),
+        fmt="o",
+        color="tab:red",
+        markersize=6,
+        capsize=3,
+        lw=1.3,
+        zorder=5,
+    )
+  if not min_s.empty:
+    ax1.errorbar(
+        min_s["beta"],
+        min_s["high_m"],
+        yerr=min_s["high_s"].fillna(0),
+        fmt="o",
+        mfc="white",
+        mec="tab:red",
+        mew=1.4,
+        ecolor="tab:red",
+        markersize=6,
+        capsize=3,
+        lw=1.3,
+        zorder=5,
+        label=f"Gillespie ({n_label}, $<3/5$ surv., all runs)",
+    )
+    ax1.errorbar(
+        min_s["beta"],
+        min_s["low_m"],
+        yerr=min_s["low_s"].fillna(0),
+        fmt="o",
+        mfc="white",
+        mec="tab:red",
+        mew=1.4,
+        ecolor="tab:red",
+        markersize=6,
+        capsize=3,
+        lw=1.3,
+        zorder=5,
+    )
 
-for _, row in tot_counts.iterrows():
+for _, row in tot_df.iterrows():
   b_val = row["beta"]
   k_s, n_t = int(row["sum"]), int(row["count"])
   sub_g = grp[grp["beta"] == b_val]
-  y_txt = (sub_g["high_m"].iloc[0] + sub_g["high_s"].fillna(0).iloc[0] + 0.008) if not sub_g.empty else 0.005
-  ax1.text(b_val, min(y_txt, 0.228), f"{k_s}/{n_t}", ha="center", va="bottom", fontsize=8, color="dimgray")
+  y_txt = (
+      (sub_g["high_m"].iloc[0] + sub_g["high_s"].fillna(0).iloc[0] + 0.008)
+      if not sub_g.empty
+      else 0.008
+  )
+  ax1.text(
+      b_val,
+      min(y_txt, 0.232),
+      f"{k_s}/{n_t}",
+      ha="center",
+      va="bottom",
+      fontsize=8,
+      color="dimgray",
+  )
 
 ax1.set_ylabel(r"Infected fraction $q$", fontsize=11)
-ax1.set_title(rf"S4 Hopf Bubble: Finite-$n$ ({n_label}) Limit Cycles vs. 4D Closure", fontsize=12)
-ax1.set_xlim(5.0, 29.0)
-ax1.set_ylim(-0.005, 0.245)
+ax1.set_title(
+    rf"S4 Hopf Bubble: Finite-$n$ ({n_label}) Limit Cycles vs. 4D Closure",
+    fontsize=12,
+)
+ax1.set_xlim(4.5, 37.5)
+ax1.set_ylim(-0.005, 0.25)
 ax1.grid(True, alpha=0.25)
-ax1.legend(loc="upper left", fontsize=8.2, framealpha=0.92)
+ax1.legend(loc="upper left", fontsize=8.0, framealpha=0.92)
 
 ax2.plot(ode_betas, ode_periods, "k--", lw=1.6, label="4D ODE cycle period")
-p_grp = surv.dropna(subset=["period"]).groupby("beta")["period"].agg(["mean", "std"]).reset_index()
 if not p_grp.empty:
-  ax2.errorbar(p_grp["beta"], p_grp["mean"], yerr=p_grp["std"].fillna(0), fmt="s", color="tab:purple", markersize=5.5, capsize=3, lw=1.3, label="Gillespie dominant period")
-ax2.axvspan(10.1, 24.7, color="tab:green", alpha=0.10)
+  ax2.errorbar(
+      p_grp["beta"],
+      p_grp["mean"],
+      yerr=p_grp["std"].fillna(0),
+      fmt="s",
+      color="tab:purple",
+      markersize=5.5,
+      capsize=3,
+      lw=1.3,
+      label="Gillespie dominant period",
+  )
 ax2.set_xlabel(r"Infection rate $\beta$", fontsize=11)
 ax2.set_ylabel(r"Period $T$", fontsize=11)
 ax2.grid(True, alpha=0.25)
@@ -232,35 +373,86 @@ plt.tight_layout()
 fig.savefig(os.path.join(OUT_DIR, "S4_hopf_bubble.png"), dpi=300)
 
 target_beta = 20.0
-sol_20, _, _, _ = integrate_ode_envelope(target_beta, y_init=[0.08, 0.01, 0.45, 0.01], t_end=200.0, dt=0.05)
+sol_20, _, _, _ = integrate_ode_envelope(
+    target_beta, y_init=SOFT_INIT, t_end=250.0, dt=0.05
+)
 
 fig2, (ax_ts, ax_pp) = plt.subplots(1, 2, figsize=(11.5, 4.6))
-surv_trajs = [(rep, t, q, pd_arr) for rep, t, q, pd_arr in trajs_by_beta.get(target_beta, []) if q[-1] > 0]
-for idx, (rep, t, q, pd_arr) in enumerate(surv_trajs[:4]):
-  lbl = f"Gillespie ({n_label}, {len(surv_trajs)} runs)" if idx == 0 else None
-  ax_ts.plot(t, q, lw=1.1, alpha=0.75, label=lbl)
+surv_trajs = [
+    (rep, t, q, pd_arr)
+    for rep, t, q, pd_arr in trajs_by_beta.get(target_beta, [])
+    if q[-1] > 0
+]
+for idx, (rep, t, q, pd_arr) in enumerate(surv_trajs[:3]):
+  is_primary = idx == 0
+  ax_ts.plot(
+      t,
+      q,
+      color="tab:green" if is_primary else "tab:gray",
+      lw=1.2 if is_primary else 0.7,
+      alpha=0.9 if is_primary else 0.35,
+      label=(
+          f"Gillespie ({n_label}, run {rep})"
+          if is_primary
+          else ("Other runs" if idx == 1 else None)
+      ),
+  )
   if pd_arr is not None:
     m_tr = t >= 80.0
-    ax_pp.plot(q[m_tr], pd_arr[m_tr], lw=0.9, alpha=0.55, label=lbl)
+    ax_pp.plot(
+        q[m_tr],
+        pd_arr[m_tr],
+        color="tab:green" if is_primary else "tab:gray",
+        lw=1.1 if is_primary else 0.5,
+        alpha=0.85 if is_primary else 0.25,
+        label=f"Gillespie ({n_label}, run {rep})" if is_primary else None,
+    )
 
 ax_ts.plot(sol_20.t, sol_20.y[0], "k--", lw=1.8, label="4D closure ODE")
 ax_ts.set_xlabel(r"Time $t$", fontsize=11)
 ax_ts.set_ylabel(r"Infected fraction $q(t)$", fontsize=11)
-ax_ts.set_title(rf"Surviving Time Series at $\beta = {target_beta}$ ({n_label})", fontsize=11)
+ax_ts.set_title(
+    rf"Surviving Time Series at $\beta = {target_beta}$ ({n_label})", fontsize=11
+)
 ax_ts.set_xlim(0, 200)
-ax_ts.set_ylim(0, 0.36)
+ax_ts.set_ylim(0, 0.24)
 ax_ts.grid(True, alpha=0.25)
-ax_ts.legend(loc="upper right", fontsize=8.5)
+ax_ts.legend(loc="upper right", fontsize=8.5, framealpha=0.92)
 
-m_ode = sol_20.t >= 120.0
-ax_pp.plot(sol_20.y[0, m_ode], sol_20.y[1, m_ode], "k-", lw=2.2, label="4D ODE limit cycle")
+m_ode = sol_20.t >= 230.0
+q_lc = sol_20.y[0, m_ode]
+pd_lc = sol_20.y[1, m_ode]
+ax_pp.plot(q_lc, pd_lc, "k-", lw=2.3, zorder=5, label="4D ODE limit cycle")
+
+for frac in [0.22, 0.72]:
+  k = int(frac * (len(q_lc) - 2))
+  ax_pp.annotate(
+      "",
+      xy=(q_lc[k + 1], pd_lc[k + 1]),
+      xytext=(q_lc[k], pd_lc[k]),
+      arrowprops=dict(arrowstyle="->", color="k", lw=2.0),
+      zorder=6,
+  )
+
 q_focus = q_grid[np.argmin(np.abs(beta_curve - target_beta))]
-ax_pp.scatter([q_focus], [2.0 * q_focus / target_beta], color="tab:green", marker="x", s=75, zorder=6, label="Unstable focus")
+ax_pp.scatter(
+    [q_focus],
+    [2.0 * q_focus / target_beta],
+    color="tab:red",
+    marker="x",
+    s=75,
+    linewidths=2.0,
+    zorder=7,
+    label="Unstable focus",
+)
 ax_pp.set_xlabel(r"Infected fraction $q$", fontsize=11)
 ax_pp.set_ylabel(r"Discordant edge density $p_d$", fontsize=11)
-ax_pp.set_title(rf"Limit-Cycle Phase Portrait ($t \geq 80$, $\beta = {target_beta}$)", fontsize=11)
+ax_pp.set_title(
+    rf"Limit-Cycle Phase Portrait ($t \geq 80$, $\beta = {target_beta}$)",
+    fontsize=11,
+)
 ax_pp.grid(True, alpha=0.25)
-ax_pp.legend(loc="upper left", fontsize=8.5)
+ax_pp.legend(loc="upper left", fontsize=8.5, framealpha=0.92)
 
 plt.tight_layout()
 fig2.savefig(os.path.join(OUT_DIR, "S4_hopf_trajectories.png"), dpi=300)
