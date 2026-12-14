@@ -15,7 +15,7 @@ SD = XD0 + XD1
 P_BASE = XC0 / SC
 
 DATA_DIR = "output/S4"
-TARGET_N = 3000  # set to None to include all n, or 5000 / 3000 to isolate one run
+TARGET_N = 5000  # set to None to include all n, or 5000 / 3000 to isolate one run
 OUT_DIR = "output/S4/figures"
 os.makedirs(OUT_DIR, exist_ok=True)
 

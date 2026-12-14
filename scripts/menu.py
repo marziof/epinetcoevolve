@@ -58,7 +58,7 @@ MANUAL_MODE = "sweep"
 
 MANUAL_VALUES: dict[str, Any] = {
     **DEFAULTS,
-    "n": 5000,
+    "n": 8000,
     "rho": 0.63,
     "eta": 1.0,
     "beta": 20.0,
@@ -68,9 +68,9 @@ MANUAL_VALUES: dict[str, Any] = {
     "sc0": 0.056,
     "sc1": 0.013,
     "p1": 0.08,
-    "p00": 0.45,
-    "p01": 0.01,
-    "p11": 0.01,
+    "p00": 0.25,  # matches asymptotic SS edge density -> eliminates t=2 spike
+    "p01": 0.008,
+    "p11": 0.005,
     "sample_delta": 0.2,
     "t_max": 200.0,
     "burn_in": 2.0,
@@ -80,7 +80,7 @@ MANUAL_VALUES: dict[str, Any] = {
 }
 
 system = "S4"
-name = "hopf_upper_n5000"
+name = "hopf_bubble_n8000"
 
 mode_string = f"{MANUAL_MODE}"
 if MANUAL_MODE == "closure":
@@ -100,11 +100,25 @@ MANUAL_NAME = (
 
 MANUAL_SWEEP = {
     "parameters": {
-        # Focuses on the survivable limit-cycle region (q_min >= 0.023) + upper Hopf boundary (24.7)
-        "beta": [17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.5, 26.0, 28.0],
+        # 11 points spanning lower survivable cycles, peak amplitude, and upper Hopf exit
+        "beta": [
+            5.0,
+            10.0,
+            16.0,
+            17.5,
+            19.0,
+            20.0,
+            21.5,
+            23.0,
+            24.5,
+            26.5,
+            29.0,
+            32.0,
+            36.0,
+        ],
     },
     "initial_conditions": [
-        {"p1": 0.08, "p00": 0.45, "p01": 0.01, "p11": 0.01},
+        {"p1": 0.08, "p00": 0.25, "p01": 0.008, "p11": 0.005},
     ],
 }
 

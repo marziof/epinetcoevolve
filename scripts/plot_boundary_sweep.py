@@ -12,7 +12,14 @@ SC1 = 0.0412
 SD0 = 0.1424
 SD1 = 0.0291
 SD = SD0 + SD1
-DATA_DIR = "output/S2/boundary_sweep_T200.0-runs_rho1.0"
+
+DATA_DIRS = [
+    "output/S2/boundary_sweep_p006",
+    "output/S2/boundary_sweep_T200.0-runs_rho1.0",
+]
+LOW_P1 = 0.06
+HIGH_P1 = 0.65
+
 OUT_DIR = "output/S2/figures"
 os.makedirs(OUT_DIR, exist_ok=True)
 
@@ -24,7 +31,13 @@ def closure_f(q, sc0):
   Sc = sc0 + SC1
   p = sc0 / Sc
   a0 = Sc * (Sc + 2.0) * (p + SD0)
-  a1 = 4.0 * SD0 - Sc * p - 2.0 * (Sc**2) * SD0 - 4.0 * Sc * p - 2.0 * Sc * SD0
+  a1 = (
+      4.0 * SD0
+      - Sc * p
+      - 2.0 * (Sc**2) * SD0
+      - 4.0 * Sc * p
+      - 2.0 * Sc * SD0
+  )
   a2 = (Sc**2) * SD0 + 4.0 * Sc * p - 4.0 * SD0
   U = (1.0 - q) * (a0 + a1 * q + a2 * (q**2))
 
@@ -51,26 +64,32 @@ def closure_thresholds(sc0):
 
 
 # ---------------------------------------------------------
-# 3. Parse all Gillespie CSVs (including T=120 extra repeats)
+# 3. Parse Gillespie CSVs (low IC p1=0.06 + high IC p1=0.65)
 # ---------------------------------------------------------
 FILENAME_RE = re.compile(
     r"n(?P<n>\d+)_beta(?P<beta>[0-9.]+)_.*_sc0(?P<sc0>[0-9.]+)_sc1[0-9.]+_p1(?P<p1>[0-9.]+)_.*_r(?P<rep>\d+)\.csv$"
 )
 
-records = []
-csv_paths = sorted(glob.glob(os.path.join(DATA_DIR, "*.csv")))
-if not csv_paths:
-  raise FileNotFoundError(f"No CSV files found in {DATA_DIR}")
+csv_paths = []
+for d in DATA_DIRS:
+  csv_paths.extend(sorted(glob.glob(os.path.join(d, "*.csv"))))
 
+if not csv_paths:
+  raise FileNotFoundError(f"No CSV files found in {DATA_DIRS}")
+
+records = []
 for path in csv_paths:
   m = FILENAME_RE.search(os.path.basename(path))
   if not m:
     continue
+  p1_val = float(m.group("p1"))
+  if not (np.isclose(p1_val, LOW_P1) or np.isclose(p1_val, HIGH_P1)):
+    continue
+
   df = pd.read_csv(path, comment="#")
   t_col = "t" if "t" in df.columns else "time"
   q_col = "colour_1_fraction" if "colour_1_fraction" in df.columns else "q"
 
-  # Tail window t >= 90 accommodates both T=120 and T=200 runs
   if df[t_col].iloc[-1] < 95.0 or df[q_col].iloc[-1] == 0.0:
     q_star = 0.0
   else:
@@ -80,23 +99,22 @@ for path in csv_paths:
   records.append({
       "sc0": float(m.group("sc0")),
       "beta": float(m.group("beta")),
-      "p1": float(m.group("p1")),
+      "p1": LOW_P1 if np.isclose(p1_val, LOW_P1) else HIGH_P1,
       "rep": int(m.group("rep")),
       "q_star": q_star,
       "survived": q_star > 0.02,
   })
 
 res = pd.DataFrame(records)
-print(f"Loaded {len(res)} total runs.")
+print(f"Loaded {len(res)} total runs (p1={LOW_P1} and p1={HIGH_P1}).")
 
-# Print low-IC survival breakdown
 low_summary = (
-    res[np.isclose(res["p1"], 0.03)]
+    res[np.isclose(res["p1"], LOW_P1)]
     .groupby(["sc0", "beta"])["survived"]
     .agg(survived="sum", total="count", frac="mean")
     .reset_index()
 )
-print("\nLow-IC (p1=0.03) survival counts:")
+print(f"\nLow-IC (p1={LOW_P1}) survival counts:")
 print(low_summary.to_string(index=False))
 
 # ---------------------------------------------------------
@@ -130,8 +148,8 @@ for ax, sc0 in zip(axes.flat, sc0_vals):
 
   sub = res[np.isclose(res["sc0"], sc0)]
   for p1_val, color, marker, lbl in [
-      (0.03, "tab:blue", "o", "Gillespie low IC ($p_1=0.03$)"),
-      (0.65, "tab:orange", "s", "Gillespie high IC ($p_1=0.65$)"),
+      (LOW_P1, "tab:blue", "o", f"Gillespie low IC ($p_1={LOW_P1}$)"),
+      (HIGH_P1, "tab:orange", "s", f"Gillespie high IC ($p_1={HIGH_P1}$)"),
   ]:
     s_ic = sub[np.isclose(sub["p1"], p1_val)]
     jitter = -0.008 if p1_val < 0.1 else 0.008
@@ -147,7 +165,7 @@ for ax, sc0 in zip(axes.flat, sc0_vals):
     ax.errorbar(
         grp["beta"] + jitter,
         grp["mean"],
-        yerr=grp["std"],
+        yerr=grp["std"].fillna(0),
         fmt=marker,
         color=color,
         markersize=5.5,
@@ -200,9 +218,15 @@ ax2.fill_between(
     alpha=0.18,
     label="4D Closure Bistable Region",
 )
-ax2.plot(sc0_fine, bc_curve, "k-", lw=1.8, label=r"Transcritical $\beta_c(s_{c,0})$")
 ax2.plot(
-    sc0_fine, bsn_curve, "k--", lw=1.5, label=r"Saddle-node $\beta_{\mathrm{sn}}(s_{c,0})$"
+    sc0_fine, bc_curve, "k-", lw=1.8, label=r"Transcritical $\beta_c(s_{c,0})$"
+)
+ax2.plot(
+    sc0_fine,
+    bsn_curve,
+    "k--",
+    lw=1.5,
+    label=r"Saddle-node $\beta_{\mathrm{sn}}(s_{c,0})$",
 )
 
 summary = (
@@ -230,8 +254,8 @@ style_map = {
 plotted_labels = set()
 
 for _, row in summary.iterrows():
-  low_frac = row.get(0.03, 0.0)
-  high_frac = row.get(0.65, 0.0)
+  low_frac = row.get(LOW_P1, 0.0)
+  high_frac = row.get(HIGH_P1, 0.0)
   beta_c, _, _, _ = closure_thresholds(row["sc0"])
 
   if high_frac < 0.5 and low_frac == 0.0:
