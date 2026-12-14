@@ -123,6 +123,7 @@ QUICK_CONFIG = SuiteConfig(
     t5_dt=0.04,
 )
 
+
 def t2_scenarios(quick: bool) -> list[tuple[str, Parameters, float]]:
     """Declarative scenarios matching the exact Rust Gillespie parameter tuples."""
     return [
@@ -582,7 +583,9 @@ def test_t1(args: argparse.Namespace, cfg: SuiteConfig, device: str, rng: np.ran
         for color, dt in zip(plt.cm.plasma(np.linspace(0.12, 0.88, len(steps))), steps):
             selected = [row for row in rows if row["dt"] == dt and row["observable"] == observable]
             selected.sort(key=lambda row: int(row["M"]))
-            positive = [row for row in selected if np.isfinite(float(row["sd_residual"])) and float(row["sd_residual"]) > 0]
+            positive = [
+                row for row in selected if np.isfinite(float(row["sd_residual"])) and float(row["sd_residual"]) > 0
+            ]
             if positive:
                 sd_axis.loglog(
                     [row["M"] for row in positive],
@@ -673,6 +676,7 @@ def test_t2(
     write_rows(RESULTS / "T2_closure_bias.csv", rows)
     figure.tight_layout()
     save_figure(figure, "T2_closure_bias.png")
+
 
 def test_t3(
     args: argparse.Namespace, cfg: SuiteConfig, device: str, rng: np.random.Generator, rust: Sequence[Path]
@@ -867,150 +871,6 @@ def test_t3(
     save_figure(figure, "T3_propagation_of_chaos.png")
     print(f"T3 weighted log-log slope: {slope:.3f} [{slope_low:.3f}, {slope_high:.3f}]")
 
-    
-
-    def bootstrap_sup_mean(curves: np.ndarray) -> tuple[float, np.ndarray]:
-        finite_curves = curves[np.isfinite(curves).all(axis=1)]
-        if finite_curves.size == 0:
-            return float("nan"), np.full(1000, np.nan)
-
-        def sup_mean(sampled: np.ndarray) -> float:
-            return float(np.nanmax(np.nanmean(sampled, axis=0)))
-
-        point = sup_mean(finite_curves)
-        if len(finite_curves) == 1:
-            return point, np.full(1000, point)
-        draws = np.empty(1000)
-        for index in range(len(draws)):
-            draws[index] = sup_mean(rng.choice(finite_curves, size=len(finite_curves), replace=True))
-        return point, draws
-
-    point_errors, bootstrap_errors = [], []
-    for curves in errors_by_size:
-        point, draws = bootstrap_sup_mean(curves)
-        point_errors.append(point)
-        bootstrap_errors.append(draws)
-    log_x = np.log(np.asarray(sizes, dtype=float))
-    log_y = np.log(np.asarray(point_errors))
-    log_se = np.asarray(
-        [
-            np.std(np.log(np.maximum(draws, 1e-15)), ddof=1) if len(draws) > 1 else 1.0
-            for draws in bootstrap_errors
-        ]
-    )
-    weights = 1.0 / np.maximum(log_se, 1e-6) ** 2
-    design = np.column_stack((np.ones_like(log_x), log_x))
-
-    def fit_slope(values: np.ndarray) -> float:
-        coefficients = np.linalg.solve(
-            design.T @ (weights[:, None] * design), design.T @ (weights * np.log(values))
-        )
-        return float(coefficients[1])
-
-    slope = fit_slope(np.asarray(point_errors))
-    bootstrap_slopes = []
-    for _ in range(1000):
-        sampled_errors = np.asarray([draws[rng.integers(len(draws))] for draws in bootstrap_errors])
-        if np.all(np.isfinite(sampled_errors)) and np.all(sampled_errors > 0):
-            bootstrap_slopes.append(fit_slope(sampled_errors))
-    slope_low, slope_high = np.quantile(bootstrap_slopes, [0.025, 0.975])
-    summary_rows = []
-    error_intervals = []
-    for M, point, draws in zip(sizes, point_errors, bootstrap_errors):
-        low, high = np.quantile(draws[np.isfinite(draws)], [0.025, 0.975])
-        error_intervals.append((float(low), float(high)))
-        summary_rows.append(
-            {
-                "M": M,
-                "sup_mean_abs_q_error": point,
-                "ci95_low": low,
-                "ci95_high": high,
-                "slope": slope,
-                "slope_ci95_low": slope_low,
-                "slope_ci95_high": slope_high,
-                "reference_M": reference_size,
-            }
-        )
-    rust_errors: dict[int, list[np.ndarray]] = {}
-    for path in rust:
-        metadata = parse_rust_parameters(path)
-        if not metadata_matches(metadata, params):
-            continue
-        _, columns = read_rust_csv(path)
-        try:
-            n = int(float(metadata["n"]))
-        except (KeyError, ValueError):
-            continue
-        col = columns.get("q", columns.get("col1"))
-        if col is None or len(col) < 2:
-            continue
-        times = columns["time"]
-        valid = np.isfinite(times) & np.isfinite(col)
-        if valid.sum() < 2:
-            continue
-        inside = (grid >= times[valid][0] - 1e-9) & (grid <= times[valid][-1] + 1e-9)
-        if not inside.all():
-            continue
-        sampled_q = np.full(grid.shape, np.nan)
-        sampled_q[inside] = np.interp(
-            np.clip(grid[inside], times[valid][0], times[valid][-1]), times[valid], col[valid]
-        )
-        rust_errors.setdefault(n, []).append(np.abs(sampled_q - reference))
-    rust_summary = []
-    for n, curves in sorted(rust_errors.items()):
-        point, draws = bootstrap_sup_mean(np.asarray(curves))
-        low, high = np.quantile(draws[np.isfinite(draws)], [0.025, 0.975])
-        rust_summary.append((n, point, float(low), float(high), len(curves)))
-    for n, mean, low, high, rust_repeats in rust_summary:
-        summary_rows.append(
-            {
-                "M": n,
-                "sup_mean_abs_q_error": mean,
-                "ci95_low": low,
-                "ci95_high": high,
-                "slope": slope,
-                "slope_ci95_low": slope_low,
-                "slope_ci95_high": slope_high,
-                "reference_M": reference_size,
-                "series": "(F) Rust Gillespie",
-                "replicates": rust_repeats,
-            }
-        )
-    write_rows(RESULTS / "T3_propagation_of_chaos_replicates.csv", rows)
-    write_rows(RESULTS / "T3_propagation_of_chaos_summary.csv", summary_rows)
-    figure, axis = plt.subplots(figsize=(6.5, 5))
-    means = point_errors
-    errors = [
-        [mean - interval[0] for mean, interval in zip(means, error_intervals)],
-        [interval[1] - mean for mean, interval in zip(means, error_intervals)],
-    ]
-    axis.errorbar(sizes, means, yerr=errors, fmt="o", capsize=3, label="Annealed-edge particles")
-    xfit = np.geomspace(min(sizes), max(sizes), 100)
-    intercept = float(np.average(log_y - slope * log_x, weights=weights))
-    yfit = np.exp(intercept) * xfit**slope
-    axis.loglog(xfit, yfit, "--", label=f"WLS slope {slope:.2f} [{slope_low:.2f}, {slope_high:.2f}]")
-    if rust_summary:
-        axis.errorbar(
-            [row[0] for row in rust_summary],
-            [row[1] for row in rust_summary],
-            yerr=[
-                [row[1] - row[2] for row in rust_summary],
-                [row[3] - row[1] for row in rust_summary],
-            ],
-            fmt="s",
-            capsize=3,
-            label="Rust Gillespie",
-        )
-    axis.set(
-        xlabel="particle count, M",
-        ylabel=r"$\sup_{t\leq T}\mathbb{E}|q_M(t)-q_{\mathrm{ref}}(t)|$",
-        title=f"Propagation of chaos ({cfg.t3_system})",
-    )
-    axis.grid(True, which="both", alpha=0.25)
-    axis.legend(frameon=False)
-    save_figure(figure, "T3_propagation_of_chaos.png")
-    print(f"T3 weighted log-log slope: {slope:.3f} [{slope_low:.3f}, {slope_high:.3f}]")
-
 
 def test_t4(
     args: argparse.Namespace, cfg: SuiteConfig, device: str, rng: np.random.Generator, rust: Sequence[Path]
@@ -1080,10 +940,13 @@ def test_t4(
                 )
         ode = solve_closed_ode(params, grid)
         closure_errors = np.nanmax(np.abs(qvalues - ode[0][None, :]), axis=1)
-        # Bootstrap ensemble-mean sup error removes single-trajectory O(M^{-1/2}) shot noise
         ens_draws = np.array(
             [
-                float(np.nanmax(np.abs(np.nanmean(qvalues[rng.choice(repeats, repeats, replace=True)], axis=0) - ode[0])))
+                float(
+                    np.nanmax(
+                        np.abs(np.nanmean(qvalues[rng.choice(repeats, repeats, replace=True)], axis=0) - ode[0])
+                    )
+                )
                 for _ in range(200)
             ]
         )
@@ -1212,7 +1075,11 @@ def test_t4(
 
 def test_t5(args: argparse.Namespace, cfg: SuiteConfig, device: str, rng: np.random.Generator) -> None:
     M = cfg.t5_M
-    repeats = min(args.repeats or cfg.t5_repeats, cfg.t5_repeats) if args.quick else (args.repeats or cfg.t5_repeats)
+    repeats = (
+        min(args.repeats or cfg.t5_repeats, cfg.t5_repeats)
+        if args.quick
+        else (args.repeats or cfg.t5_repeats)
+    )
     dt, sample_dt = cfg.t5_dt, cfg.t5_sample_dt
     systems = cfg.t5_systems
     rows: list[dict[str, object]] = []
